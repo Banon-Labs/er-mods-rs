@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK_PATH = REPO_ROOT / "scripts" / "check-no-timeouts.py"
@@ -49,10 +50,12 @@ def untracked_file_is_scanned(checker) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run(git + ["init", "-q"], check=True, timeout=10)
+        # Windows of scripts/starved_or_hung.py: a git starved under the suite's SCHED_IDLE gets
+        # more; a hung or spinning one raises.
+        starved_or_hung.run(git + ["init", "-q"], check=True, window=10)
         (root / ".gitignore").write_text("ignored.sh\n", encoding="utf-8")
         (root / "tracked.sh").write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
-        subprocess.run(git + ["add", ".gitignore", "tracked.sh"], check=True, timeout=10)
+        starved_or_hung.run(git + ["add", ".gitignore", "tracked.sh"], check=True, window=10)
         (root / "untracked.sh").write_text("#!/usr/bin/env bash\nsleep 1\n", encoding="utf-8")
         (root / "ignored.sh").write_text("#!/usr/bin/env bash\nsleep 1\n", encoding="utf-8")
         files = checker.source_files(root)

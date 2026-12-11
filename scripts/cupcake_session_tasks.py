@@ -580,6 +580,10 @@ def named_blocker(text: str, rep: dict | None, extra_ids=()) -> str:
 def selftest() -> int:
     import subprocess
     import tempfile
+
+    # The hook runs under windows of scripts/starved_or_hung.py: starved under the check suite's
+    # SCHED_IDLE it gets more; hung or spinning it raises.
+    import starved_or_hung
     fails = []
     total = 0
 
@@ -638,8 +642,8 @@ def selftest() -> int:
         def hook(transcript, *flags):
             event = json.dumps({"session_id": os.path.basename(transcript)[:-6], "transcript_path": transcript,
                                 "hook_event_name": "UserPromptSubmit"})
-            return subprocess.run([sys.executable, os.path.abspath(__file__), "--hook", *flags], input=event,
-                                  capture_output=True, text=True, env=hook_env, timeout=20).stdout
+            return starved_or_hung.run([sys.executable, os.path.abspath(__file__), "--hook", *flags], input=event,
+                                       text=True, env=hook_env, window=20).stdout
         try:
             # Each shell forks a `sleep`; the checks below need the child (`len(pids) >= 2`). Each
             # look reads /proc, which paces the loop.
@@ -676,8 +680,8 @@ def selftest() -> int:
             check("--hook --json carries the same report", got,
                   (["bfg4", "bmain1", "bother9", "bsub3"], ["aSUB1"], "Speed it up"))
             check("--hook with stdin that is not an event prints nothing",
-                  subprocess.run([sys.executable, os.path.abspath(__file__), "--hook", "--brief"], input="nope",
-                                 capture_output=True, text=True, env=hook_env, timeout=20).stdout, "")
+                  starved_or_hung.run([sys.executable, os.path.abspath(__file__), "--hook", "--brief"], input="nope",
+                                      text=True, env=hook_env, window=20).stdout, "")
 
             check("named_blocker: a shell id, an agent description, a 7-char agent prefix, nothing",
                   [named_blocker("Blocked on bsub3.", rep), named_blocker("Waiting for the speed it up agent.", rep),

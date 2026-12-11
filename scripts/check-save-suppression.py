@@ -43,6 +43,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WITNESS = REPO_ROOT / "scripts" / "save-write-witness.py"
 # Bounded per the repo's 30s cap on non-game operations; the witness diff is a
@@ -66,12 +69,12 @@ def load_json(path: Path) -> dict[str, Any] | None:
 def offline_diff(before: Path, after: Path) -> dict[str, Any] | None:
     """Delegate to the witness so there is exactly one diff implementation."""
     try:
-        completed = subprocess.run(
+        # One window of scripts/starved_or_hung.py: the witness starved under the suite's
+        # SCHED_IDLE gets more; hung or spinning it raises NoAnswer, a TimeoutExpired.
+        completed = starved_or_hung.run(
             [sys.executable, str(WITNESS), "diff", str(before), str(after), "--json"],
-            capture_output=True,
             text=True,
-            timeout=WITNESS_TIMEOUT_SECONDS,
-            check=False,
+            window=WITNESS_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

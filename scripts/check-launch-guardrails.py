@@ -10,12 +10,14 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import subprocess
 import sys
 import tarfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLICY = REPO_ROOT / ".cupcake" / "policies" / "claude" / "bash_elden_ring_launch_guard.rego"
@@ -280,7 +282,8 @@ def scan_contract() -> list[Finding]:
         if shutil.which("opa") is None:
             findings.append(Finding(rel(POLICY), 0, "opa-missing", "opa not found", "Install/use opa so the Rego policy can be syntax-checked."))
         else:
-            run = subprocess.run(["opa", "check", *policy_compile_unit()], cwd=REPO_ROOT, text=True, capture_output=True, timeout=30, check=False)
+            # Windows of scripts/starved_or_hung.py: opa starved under the suite's SCHED_IDLE gets more.
+            run = starved_or_hung.run(["opa", "check", *policy_compile_unit()], cwd=REPO_ROOT, text=True)
             if run.returncode != 0:
                 findings.append(Finding(rel(POLICY), 0, "launch-guard-policy-invalid-rego", (run.stderr or run.stdout).strip(), "Fix the Rego syntax before relying on the launch guard."))
 

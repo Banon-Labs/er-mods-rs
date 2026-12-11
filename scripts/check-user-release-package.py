@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUILDER = REPO_ROOT / "scripts" / "build-user-release-package.py"
@@ -37,13 +39,14 @@ def main() -> int:
     if OUT_DIR.exists():
         shutil.rmtree(OUT_DIR)
     OUT_DIR.mkdir(parents=True)
-    result = subprocess.run(
+    # Windows of scripts/starved_or_hung.py: a builder starved under the suite's SCHED_IDLE gets
+    # more; a hung or spinning one raises. Its stderr still goes to ours.
+    result = starved_or_hung.run(
         [sys.executable, str(BUILDER), "--out-dir", str(OUT_DIR), "--name", "smoke", "--clean"],
         cwd=REPO_ROOT,
         check=True,
         text=True,
-        stdout=subprocess.PIPE,
-        timeout=30,
+        stderr=None,
     )
     print(result.stdout, end="")
     stage_lines = [line for line in result.stdout.splitlines() if line.startswith("stage_dir=")]
@@ -68,7 +71,8 @@ def main() -> int:
             text = zf.read(name).decode("utf-8", errors="replace")
             if "savefile = \"\"" in text or "savefile = ''" in text:
                 raise AssertionError(f"{name} contains empty ME3 savefile override")
-    subprocess.run(["shellcheck", str(stage_dir / "run-er-quickload-release.sh")], check=True, timeout=30)
+    starved_or_hung.run(["shellcheck", str(stage_dir / "run-er-quickload-release.sh")], check=True,
+                        capture_output=False)
     print(f"user release package audit passed: {zip_path}")
     return 0
 

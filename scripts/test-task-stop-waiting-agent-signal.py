@@ -35,7 +35,6 @@ from __future__ import annotations
 import json
 import os
 import resource
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -43,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signal_test_kit as kit  # noqa: E402  (path set above)
 from signal_test_kit import result_blocks as result, use  # noqa: E402
+import starved_or_hung  # noqa: E402  (a starved child gets more windows; a hung one is still raised)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "task_stop_waiting_agent.sh"
@@ -187,8 +187,8 @@ READER_CPU_BUDGET_S = 2.25
 def run_reader(event: dict) -> tuple[str, float]:
     """The reader's output outside the signal's 4.5 s budget (capped at 30 s), and its CPU seconds."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    proc = subprocess.run([sys.executable, str(READER)], input=json.dumps(event), cwd=REPO_ROOT,
-                          text=True, capture_output=True, timeout=30)
+    proc = starved_or_hung.run([sys.executable, str(READER)], input=json.dumps(event), cwd=REPO_ROOT,
+                               text=True)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
     return proc.stdout.strip(), cpu
@@ -494,8 +494,8 @@ def timeout_case() -> str:
                  "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
                  "tool_input": {"task_id": A1}, "tool_use_id": STOP_ID}
         env = {**os.environ, "PATH": f"{tmp}:{os.environ.get('PATH', '')}"}
-        proc = subprocess.run(["bash", str(SIGNAL)], input=json.dumps(event), cwd=REPO_ROOT, text=True,
-                              capture_output=True, timeout=25, env=env)
+        proc = starved_or_hung.run(["bash", str(SIGNAL)], input=json.dumps(event), cwd=REPO_ROOT, text=True,
+                                   env=env)
         return proc.stdout.strip()
 
 

@@ -698,9 +698,13 @@ def selftest() -> int:
                    GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL="/dev/null",
                    GIT_CONFIG_NOSYSTEM="1")
 
+        # Windows of scripts/starved_or_hung.py: a fixture git starved under the check suite's
+        # SCHED_IDLE gets more; a hung or spinning one raises.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import starved_or_hung
+
         def git(*args, cwd=tmp):
-            subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, env=env,
-                           timeout=SELFTEST_GIT_S)
+            starved_or_hung.run(["git", "-C", cwd, *args], check=True, env=env, window=SELFTEST_GIT_S)
 
         repo = os.path.join(tmp, "repo")
         os.makedirs(repo)

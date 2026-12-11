@@ -39,9 +39,13 @@ import filecmp
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+# Every child here is local work (git on a temp repo, the hook shim, its unlock command). Its
+# bound is windows of scripts/starved_or_hung.py, not one wall-clock cut: a child starved under
+# the suite's SCHED_IDLE gets more windows, and a hung or spinning one raises NoAnswer.
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_HOOK = os.environ.get("HOOK_UNDER_TEST") or os.path.join(REPO, "scripts", "cupcake-hook.sh")
@@ -63,11 +67,9 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def git(root: str, *args: str) -> None:
-    subprocess.run(
+    starved_or_hung.run(
         ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         check=True,
-        capture_output=True,
-        timeout=30,
     )
 
 
@@ -128,9 +130,7 @@ class GlobalHook:
 
 
 def run_bash(hook: str, event: dict, env: dict, cwd: str | None) -> dict:
-    proc = subprocess.run(
-        ["bash", hook], input=json.dumps(event), capture_output=True, text=True, env=env, cwd=cwd, timeout=25
-    )
+    proc = starved_or_hung.run(["bash", hook], input=json.dumps(event), text=True, env=env, cwd=cwd)
     try:
         return json.loads(proc.stdout) if proc.stdout.strip() else {}
     except ValueError:
@@ -232,7 +232,7 @@ def global_policy_cases(base: str, hook: GlobalHook) -> None:
         "global policy: Stop allowed on the bare command",
         not blocked(hook.run(stop_event(base, "g", g_unlock))),
     )
-    subprocess.run(["bash", "-c", g_unlock], capture_output=True, timeout=10)
+    starved_or_hung.run(["bash", "-c", g_unlock], window=10)
     reply = hook.run(pre_tool(base))
     check("global policy: after unlock engine runs", engine_runs(reply), json.dumps(reply))
 
@@ -299,7 +299,7 @@ def main() -> int:
         )
 
         # The command really unlocks: run it, and the engine compiles again.
-        proc = subprocess.run(["bash", "-c", unlock], capture_output=True, text=True, timeout=10)
+        proc = starved_or_hung.run(["bash", "-c", unlock], text=True, window=10)
         check("unlock command exits 0", proc.returncode == 0, proc.stderr)
         reply = hook.run(pre_tool(base))
         check("after unlock: engine runs (no engine-failure notice)", engine_runs(reply), json.dumps(reply))

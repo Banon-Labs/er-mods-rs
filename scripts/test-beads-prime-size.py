@@ -17,9 +17,10 @@ breaking the hook.
 """
 import json
 import os
-import subprocess
 import sys
 import tempfile
+
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GEN = os.path.join(REPO, "scripts", "gen-beads-prime.py")
@@ -74,10 +75,8 @@ def run_gen(stub, index_path, env_extra=None):
     env.pop("BEADS_PRIME_TERMS", None)
     env.pop("BEADS_PRIME_READY", None)
     env.update(env_extra or {})
-    return subprocess.run(
-        [sys.executable, GEN, "--index", index_path],
-        capture_output=True, text=True, timeout=25, env=env, check=False,
-    )
+    # One window of scripts/starved_or_hung.py: starved under the suite's SCHED_IDLE it gets more.
+    return starved_or_hung.run([sys.executable, GEN, "--index", index_path], text=True, env=env)
 
 
 def fail(msg):

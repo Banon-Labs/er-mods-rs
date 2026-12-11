@@ -89,7 +89,6 @@ import importlib
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -103,6 +102,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import cupcake_turn_scan as scan  # noqa: E402  (path set above)
+import starved_or_hung  # noqa: E402  (path set above)
 
 WINDOW = 400
 FAKE_PROJECT = "/fake/project/er-quickload"
@@ -449,13 +449,13 @@ class WindowRunner:
         return True
 
     def run(self, signal: str) -> str:
-        proc = subprocess.run(
+        # Windows of scripts/starved_or_hung.py: a signal starved of CPU gets more; a hung or
+        # spinning one raises.
+        proc = starved_or_hung.run(
             ["bash", str(SIGNALS / signal)],
             input=json.dumps({"transcript_path": str(self.fixture)}),
             cwd=REPO_ROOT,
             text=True,
-            capture_output=True,
-            timeout=25,
             env={**os.environ, "HOME": self.home, "CLAUDE_PROJECT_DIR": FAKE_PROJECT},
         )
         return proc.stdout.strip()

@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signal_test_kit as kit  # noqa: E402  (path set above)
+import starved_or_hung  # noqa: E402  (a starved opa eval gets more windows; a hung one is still raised)
 
 REPO = Path(__file__).resolve().parents[1]
 SIGNAL = REPO / ".cupcake/signals/live_er_run.sh"
@@ -72,12 +72,11 @@ def run_signal(event: dict, profiles: str) -> str:
 
 
 def denied(event: dict) -> bool:
-    out = subprocess.run(
+    out = starved_or_hung.run(
         ["opa", "eval", "-f", "json", "-d", str(POLICY), "-I", QUERY],
         input=json.dumps(event),
-        capture_output=True,
         text=True,
-        timeout=TIMEOUT,
+        window=TIMEOUT,
     )
     if out.returncode != 0:
         raise RuntimeError(f"opa eval failed: {out.stderr.strip()}")

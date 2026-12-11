@@ -1099,10 +1099,12 @@ def selftest_provenance(check) -> None:  # noqa: C901 -- one scenario, told in o
             crate = repo / "crates" / "er-x"
             (crate / "src").mkdir(parents=True)
 
+            # A fixture, never the hook's path: windows of scripts/starved_or_hung.py, so a git
+            # starved under the check suite's SCHED_IDLE gets more and a hung one still raises.
+            import starved_or_hung
+
             def git_run(*args: str) -> str:
-                return subprocess.run(
-                    ["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=30
-                ).stdout.strip()
+                return starved_or_hung.run(["git", *args], cwd=repo, check=True, text=True).stdout.strip()
 
             git_run("init", "-q")
             git_run("config", "user.email", "selftest@example.invalid")

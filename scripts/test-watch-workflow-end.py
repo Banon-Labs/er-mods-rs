@@ -17,6 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import starved_or_hung  # sits beside this script in scripts/
+
 HERE = Path(__file__).resolve().parent
 VIEW = HERE / "watch-workflow.py"
 RUN_ID = "wf_0000test-end"
@@ -62,10 +64,21 @@ def make(root, main_events, journal_events):
     return run
 
 
-def view_exits(run, within):
-    """True when the followed view exits by itself within `within` seconds; its output."""
-    p = subprocess.Popen([sys.executable, str(VIEW), str(run), "--follow", "--linger", "0"],
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def view_exits(run, within, should_exit):
+    """True when the followed view exits by itself within `within` seconds; its output.
+
+    A view that should exit runs under windows of scripts/starved_or_hung.py, so one starved of CPU
+    under the suite's SCHED_IDLE gets more time, while one that keeps following (asleep, waiting on
+    the transcript) is judged hung after one window. A view that should keep following is cut at
+    `within` wall-clock seconds: there the timeout firing is the expected outcome."""
+    argv = [sys.executable, str(VIEW), str(run), "--follow", "--linger", "0"]
+    if should_exit:
+        try:
+            proc = starved_or_hung.run(argv, text=True, stderr=subprocess.STDOUT, window=within)
+        except starved_or_hung.NoAnswer as exc:
+            return False, (exc.output or "") + f"\n[{exc}]"
+        return proc.returncode == 0, proc.stdout
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         out, _ = p.communicate(timeout=within)
         return p.returncode == 0, out
@@ -100,7 +113,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             run = make(Path(tmp), main_events, journal_events)
             t0 = time.monotonic()
-            exited, out = view_exits(run, 10 if want else 3)
+            exited, out = view_exits(run, 10 if want else 3, want)
             ok = exited == want
             if ok and want:
                 ok = "═══ RUN " in out

@@ -30,6 +30,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import cupcake_eval_harness as harness  # noqa: E402  (the engine argv)
+# Children here run under windows of scripts/starved_or_hung.py, not one wall-clock cut: starved
+# under the suite's SCHED_IDLE they get more; hung or spinning they raise NoAnswer.
+import starved_or_hung  # noqa: E402
 READER = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
 GLOBALS = REPO_ROOT / "scripts" / "cupcake_git_globals.py"  # the reader imports it
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "push_authorization.sh"
@@ -91,7 +94,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def sh(args: list[str], cwd: Path) -> str:
-    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+    return starved_or_hung.run(args, cwd=cwd, check=True, text=True, window=10).stdout.strip()
 
 
 # --- fixtures ----------------------------------------------------------------------------------
@@ -344,8 +347,7 @@ def measured(argv: list[str], event: dict, env: dict | None = None) -> tuple[str
     import resource
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    proc = subprocess.run(argv, input=json.dumps(event), text=True, capture_output=True,
-                          timeout=30, env=env)
+    proc = starved_or_hung.run(argv, input=json.dumps(event), text=True, env=env)
     wall = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
@@ -360,8 +362,8 @@ def perf_instructions(argv: list[str], stdin: str = "") -> tuple[subprocess.Comp
     count None where perf cannot count them. perf's report goes to a file of its own, so the
     child's stdout and stderr are its own."""
     with tempfile.NamedTemporaryFile(prefix="perf-stat-", suffix=".csv") as report:
-        proc = subprocess.run(["perf", "stat", "-x,", "-o", report.name, "-e", "instructions:u", "--",
-                               *argv], input=stdin, text=True, capture_output=True, timeout=30)
+        proc = starved_or_hung.run(["perf", "stat", "-x,", "-o", report.name, "-e", "instructions:u", "--",
+                                    *argv], input=stdin, text=True)
         for line in Path(report.name).read_text(encoding="utf-8", errors="replace").splitlines():
             fields = line.split(",")
             if len(fields) > 2 and fields[2] == "instructions:u":

@@ -82,6 +82,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 from cupcake_worktree_branches import worktree_records  # noqa: E402 -- the one porcelain parser
+import starved_or_hung  # noqa: E402 -- beside this script in scripts/
 
 DAY = 86400.0
 #: Hard cap on every git/gh call (the repo's no-timeouts gate allows at most 30 s). A removal or
@@ -114,10 +115,11 @@ def git_env() -> dict:
 
 
 def run(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
+    # Windows of scripts/starved_or_hung.py: a git starved under the check suite's SCHED_IDLE gets
+    # more; hung, spinning or stalled on the network it raises (a TimeoutExpired, caught below).
     try:
-        return subprocess.run(
-            args, cwd=cwd, capture_output=True, text=True, env=git_env(), timeout=CMD_TIMEOUT_S,
-            errors="replace",
+        return starved_or_hung.run(
+            args, cwd=cwd, text=True, env=git_env(), window=CMD_TIMEOUT_S, errors="replace",
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(args, 124, "", str(exc))

@@ -858,12 +858,15 @@ def selftest(blind_windows: bool) -> int:
 
 def prove_selftest_catches_regression() -> int:
     """Blind the windows matcher and require the selftest to go red."""
-    proc = subprocess.run(
+    # Judged rather than cut at 25 s of wall clock: at load 50 under the suite's SCHED_IDLE the
+    # blinded selftest outran a plain `timeout=25` while still running (pre-push of 7a12a94c).
+    # starved_or_hung gives a starved run more windows and still raises on a hang or a spin.
+    import starved_or_hung  # noqa: PLC0415  (sits beside this script in scripts/)
+
+    proc = starved_or_hung.run(
         [sys.executable, __file__, "--selftest", "--blind-windows-matcher"],
         cwd=REPO_ROOT,
-        capture_output=True,
         text=True,
-        timeout=25,
     )
     if proc.returncode == 0:
         print(

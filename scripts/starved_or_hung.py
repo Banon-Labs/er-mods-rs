@@ -179,12 +179,18 @@ def run(
     sample_seconds: float = SAMPLE_SECONDS,
     probe: Probe = proc_probe,
     note: Callable[[str], None] = lambda line: print(line, file=sys.stderr, flush=True),
+    **popen_kwargs,
 ) -> subprocess.CompletedProcess:
     """`subprocess.run` whose timeout is judged: raises `NoAnswer` only for a tree that is hung,
-    spinning, or starved past `max_windows`."""
+    spinning, or starved past `max_windows`.
+
+    Other keywords (`stdout`, `stderr`, `stdin`, `pass_fds`, `start_new_session`, ...) go to
+    `subprocess.Popen` and override the defaults `capture_output` and `input` set."""
     pipe = subprocess.PIPE if capture_output else None
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else None,
-                            stdout=pipe, stderr=pipe, env=env, cwd=cwd, text=text)
+    options = {"stdin": subprocess.PIPE if input is not None else None, "stdout": pipe, "stderr": pipe,
+               "env": env, "cwd": cwd, "text": text}
+    options.update(popen_kwargs)
+    proc = subprocess.Popen(argv, **options)
     pending = input
     window_start_cpu = 0.0
     lead = max(0.0, window - samples * sample_seconds)
@@ -253,6 +259,10 @@ def selftest() -> list[str]:
     fed = run([py, "-c", "import sys; print(sys.stdin.read().upper())"], input="abc", text=True,
               window=2, samples=2, sample_seconds=0.25)
     expect("input reaches the child", fed.stdout.strip(), "ABC")
+    merged = run([py, "-c", "import sys; print('out'); print('err', file=sys.stderr)"], text=True,
+                 stderr=subprocess.STDOUT, start_new_session=True, window=2, samples=2,
+                 sample_seconds=0.25)
+    expect("Popen keywords reach the child", sorted(merged.stdout.split()), ["err", "out"])
 
     forever = [py, "-c", "import select; select.select([], [], [])"]
 

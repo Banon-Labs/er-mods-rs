@@ -51,9 +51,10 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
+
+import starved_or_hung  # sits beside this script in scripts/
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -370,7 +371,8 @@ def judge_shell(name: str, path: Path, arglists: "list[str]",
     base_rc, _ = run(["bash", str(path)] + args)
     if base_rc == 124:
         return {"script": name, "ran": path.name, "verdict": "TIMEOUT",
-                "detail": f"the selftest did not finish inside {PER_SCRIPT_TIMEOUT}s"}
+                "detail": f"the selftest gave no answer: hung, spinning, or starved past its "
+                          f"windows of {PER_SCRIPT_TIMEOUT}s"}
     if base_rc != 0:
         return {"script": name, "ran": path.name, "verdict": "BASELINE-RED",
                 "detail": f"baseline exit {base_rc} (pre-existing, not judged)"}
@@ -426,16 +428,17 @@ def run(cmd: list[str], env=None) -> "tuple[int, str]":
     # The cap is passed as the module constant rather than through a parameter: no caller ever
     # overrode it, and a variable is opaque to `check-no-timeouts.py`, which can only verify a
     # literal or a module constant. A knob nobody turns is not worth a gate it cannot read.
+    # The cap is one window of scripts/starved_or_hung.py: a selftest starved of CPU under the
+    # suite's SCHED_IDLE gets more windows, and one hung or spinning (a blinded loop) is timeout.
     try:
-        p = subprocess.run(
+        p = starved_or_hung.run(
             cmd,
             cwd=ROOT,
-            capture_output=True,
             text=True,
-            timeout=PER_SCRIPT_TIMEOUT,
+            window=PER_SCRIPT_TIMEOUT,
             env=env,
         )
-    except subprocess.TimeoutExpired:
+    except starved_or_hung.NoAnswer:
         return 124, "TIMEOUT"
     return p.returncode, (p.stdout + p.stderr)
 

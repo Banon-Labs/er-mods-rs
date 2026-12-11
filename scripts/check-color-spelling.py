@@ -50,10 +50,14 @@ import argparse
 import collections
 import json
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# git runs under windows of scripts/starved_or_hung.py, not one wall-clock cut: starved under the
+# suite's SCHED_IDLE it gets more; hung or spinning it raises.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_REL = "scripts/color-spelling.baseline.json"
@@ -90,11 +94,10 @@ def tracked_paths(root: Path, *, untracked: bool = True) -> list[str]:
     records: an untracked file's count in a baseline committed without that file reads 0 in CI,
     below its number, and fails as a fall."""
     others = ["--others", "--exclude-standard"] if untracked else []
-    out = subprocess.run(
+    out = starved_or_hung.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", *others],
-        capture_output=True,
         check=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     ).stdout
     # An unmerged path is listed once per stage; the dict keeps the first and the order.
     return [p.decode("utf-8") for p in dict.fromkeys(out.split(b"\0")) if p]
@@ -290,15 +293,15 @@ def selftest() -> int:
         root = Path(tmp) / "repo"
         root.mkdir()
         git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run(git + ["init", "-q"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["init", "-q"], check=True, window=GIT_TIMEOUT_SECONDS)
         (root / ".gitignore").write_text("ignored.rs\n", encoding="utf-8")
         (root / "a.rs").write_text(f"// {word}\nlet {word.title()}Table = 1;\n", encoding="utf-8")
         (root / "data.bin").write_bytes(b"\0" + word.encode())
         (root / "Cargo.lock").write_text(f"name = \"{word}\"\n", encoding="utf-8")
         (root / "untracked.rs").write_text(word, encoding="utf-8")
         (root / "ignored.rs").write_text(word, encoding="utf-8")
-        subprocess.run(
-            git + ["add", ".gitignore", "a.rs", "data.bin", "Cargo.lock"], check=True, timeout=GIT_TIMEOUT_SECONDS
+        starved_or_hung.run(
+            git + ["add", ".gitignore", "a.rs", "data.bin", "Cargo.lock"], check=True, window=GIT_TIMEOUT_SECONDS
         )
         check(
             "tracked and untracked, not ignored text files outside the skip list count",
@@ -324,7 +327,7 @@ def selftest() -> int:
         (root / "a.rs").write_text(f"// {word} {word}\nlet {word.title()}Table = 1;\n", encoding="utf-8")
         check("the gate fails when a tracked file gains one", run_gate(root, baseline, quiet, quiet), 1)
         (root / "b.rs").write_text(f"// {word}\n", encoding="utf-8")
-        subprocess.run(git + ["add", "b.rs"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["add", "b.rs"], check=True, window=GIT_TIMEOUT_SECONDS)
         check("the gate fails on a new tracked file that has one", run_gate(root, baseline, quiet, quiet), 1)
         (root / "b.rs").write_text("// color\n", encoding="utf-8")
         (root / "a.rs").write_text("// color\n", encoding="utf-8")

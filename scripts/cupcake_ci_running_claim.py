@@ -523,9 +523,13 @@ def ci_signal_outputs(rows: list) -> tuple[str, str]:
     """(ci_state_for_branch, last_assistant_mergeable_claim) stdout for `rows`, with `gh` and `git`
     stubbed on `PATH` and a transcript whose closing message calls the PR mergeable."""
     import os
-    import subprocess
     import tempfile
     from pathlib import Path
+
+    # Signals run under windows of scripts/starved_or_hung.py: starved under the check suite's
+    # SCHED_IDLE they get more; hung or spinning they raise.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import starved_or_hung
 
     signals = Path(__file__).resolve().parents[1] / ".cupcake" / "signals"
     with tempfile.TemporaryDirectory(prefix="ci-verdict-") as tmp:
@@ -547,8 +551,8 @@ def ci_signal_outputs(rows: list) -> tuple[str, str]:
         event = json.dumps({"hook_event_name": "Stop", "transcript_path": str(transcript)})
         outs = []
         for name in ("ci_state_for_branch.sh", "last_assistant_mergeable_claim.sh"):
-            proc = subprocess.run(["bash", str(signals / name)], input=event, text=True,
-                                  capture_output=True, timeout=20, env=env, cwd=tmp)
+            proc = starved_or_hung.run(["bash", str(signals / name)], input=event, text=True,
+                                       window=20, env=env, cwd=tmp)
             outs.append(proc.stdout.strip())
     return outs[0], outs[1]
 

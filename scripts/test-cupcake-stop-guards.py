@@ -52,6 +52,7 @@ SETTINGS = REPO_ROOT / ".claude" / "settings.json"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 # Session 1c016547: a subagent's hand-back the UserPromptSubmit hook received as `prompt`.
 from cupcake_correction_first import HANDBACK_PROMPT  # noqa: E402
+import starved_or_hung  # noqa: E402  (a starved child gets more windows; a hung one is still raised)
 
 
 @dataclass(frozen=True)
@@ -1712,9 +1713,9 @@ def hook_command(event: str) -> list[str]:
 def head_commit() -> tuple[str, int, str]:
     """`HEAD`'s short hash, committer time and full hash, read once per run rather than once per
     attempt."""
-    out = subprocess.run(
+    out = starved_or_hung.run(
         ["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%h %ct %H", "HEAD"],
-        capture_output=True, text=True, timeout=10, check=True,
+        text=True, window=10, check=True,
     ).stdout.split()
     return out[0], int(out[1]), out[2]
 
@@ -1926,10 +1927,10 @@ def run_hook_once(
         else:
             payload["prompt"] = prompt
         try:
-            proc = subprocess.run(
-                argv, input=json.dumps(payload), capture_output=True, text=True, env=env,
-                timeout=HOOK_TIMEOUT_SECONDS,
-            )
+            # One window of scripts/starved_or_hung.py: a hook still runnable but starved of CPU
+            # gets more windows; one hung or spinning raises NoAnswer, a TimeoutExpired.
+            proc = starved_or_hung.run(argv, input=json.dumps(payload), text=True, env=env,
+                                       window=HOOK_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
             err = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
             return HookResult({}, "", err, [f"<whole hook, {HOOK_TIMEOUT_SECONDS}s>"])

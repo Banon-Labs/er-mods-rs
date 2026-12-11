@@ -22,6 +22,9 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_MANIFEST = REPO_ROOT / "Cargo.toml"
 PRODUCT_MANIFEST = REPO_ROOT / "crates" / "er-quickload" / "Cargo.toml"
@@ -189,15 +192,14 @@ def stage_live_product(stage_dir: Path) -> None:
     dummy_dll.write_bytes(b"single-dll-contract-test\n")
     env = os.environ.copy()
     env["ER_QUICKLOAD_DLL"] = str(dummy_dll)
-    subprocess.run(
+    # Windows of scripts/starved_or_hung.py: a staging starved under the suite's SCHED_IDLE gets
+    # more; a hung or spinning one raises.
+    starved_or_hung.run(
         ["bash", str(STAGE_SCRIPT), "--no-build", "--output", str(stage_dir)],
         cwd=REPO_ROOT,
         env=env,
         check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         text=True,
-        timeout=30,
     )
 
 

@@ -1432,7 +1432,11 @@ def selftest() -> int:
             env = dict(os.environ)
             if at is not None:
                 env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"{at} +0000"
-            subprocess.run(
+            # A fixture, never the hook's path: windows of scripts/starved_or_hung.py, so a git
+            # starved under the check suite's SCHED_IDLE gets more and a hung one still raises.
+            import starved_or_hung
+
+            starved_or_hung.run(
                 [
                     "git",
                     "-c", "user.name=selftest",
@@ -1443,9 +1447,8 @@ def selftest() -> int:
                     *argv,
                 ],
                 env=env,
-                capture_output=True,
                 check=True,
-                timeout=10,
+                window=10,
             )
 
         def commit_rust(crate_path: str, at: int) -> None:

@@ -73,6 +73,7 @@ if _SCRIPTS_DIR not in sys.path:
 # `er_render_scale.dll`: run at `0x6ad13150`, relinked nine minutes later to `0x6ad13385`, record
 # untouched. One reader, shared with er-runtime-evidence.py.
 from pe_image import pe_timestamp  # noqa: E402 - repo-local, found through the sys.path line above
+import starved_or_hung  # noqa: E402 - repo-local, found through the sys.path line above
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES_DIR = REPO_ROOT / "crates"
@@ -105,12 +106,13 @@ def fingerprint_of(artifact: Path) -> str:
 
 
 def git(*args: str) -> str:
-    proc = subprocess.run(
+    # Windows of scripts/starved_or_hung.py: git starved under the check suite's SCHED_IDLE gets
+    # more; hung or spinning it raises, as the plain timeout did.
+    proc = starved_or_hung.run(
         ["git", *args],
         cwd=REPO_ROOT,
         text=True,
-        capture_output=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if proc.returncode != 0:
         raise ProvenanceError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")

@@ -49,9 +49,11 @@ audits after it 0.37s and 0.49s, against ~10s and 3.9s for the build-mode pair.
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CRATES = ["er-save-disable", "er-save-suppress"]
@@ -77,24 +79,20 @@ def audit_crate(crate: str) -> int:
     ]
     for lint in FORCED_LINTS:
         command += ["--force-warn", lint]
+    # TIMEOUT_SECONDS is one window of scripts/starved_or_hung.py: cargo starved of CPU under the
+    # suite's SCHED_IDLE gets more windows; hung (asleep on a lock) or spinning it is stopped.
     try:
-        completed = subprocess.run(
+        completed = starved_or_hung.run(
             command,
             cwd=REPO_ROOT,
-            capture_output=True,
             text=True,
-            timeout=TIMEOUT_SECONDS,
-            check=False,
+            window=TIMEOUT_SECONDS,
         )
     except FileNotFoundError:
         print("check-save-disable-warnings: cargo not found", file=sys.stderr)
         return 127
-    except subprocess.TimeoutExpired:
-        print(
-            f"check-save-disable-warnings: cargo did not finish in {TIMEOUT_SECONDS}s "
-            f"for {crate}",
-            file=sys.stderr,
-        )
+    except starved_or_hung.NoAnswer as exc:
+        print(f"check-save-disable-warnings: cargo gave no answer for {crate} ({exc})", file=sys.stderr)
         return 1
 
     # rustc diagnostics go to stderr. A "warning:" line is followed by a "-->"

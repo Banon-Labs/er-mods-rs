@@ -26,7 +26,6 @@ decides whether an id the game handed us can be looked up by name.
 import argparse
 import os
 import struct
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -37,6 +36,7 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import er_run_lib  # noqa: E402 - repo-local, found through the sys.path line above
+import starved_or_hung  # noqa: E402 - repo-local, found through the sys.path line above
 
 # `compression.zstd` is Python 3.14 and newer only (PEP 784), and this import used to be bare.
 #
@@ -193,13 +193,15 @@ def decrypt(path):
         enc = os.path.join(work, "ct")
         dec = os.path.join(work, "pt")
         open(enc, "wb").write(ciphertext)
-        subprocess.run(
+        starved_or_hung.run(
             ["openssl", "enc", "-d", "-aes-256-cbc", "-nopad",
              "-K", REGULATION_KEY, "-iv", iv.hex(), "-in", enc, "-out", dec],
             check=True,
-            # Two megabytes of AES is instant; a minute of it means openssl is stuck on
-            # something that is not this file.
-            timeout=30,
+            capture_output=False,
+            # Two megabytes of AES is instant; 30 s of it means openssl is stuck on something
+            # that is not this file -- unless the check suite's SCHED_IDLE starves it, which the
+            # windows of scripts/starved_or_hung.py tell apart from a hang.
+            window=30,
         )
         plain = open(dec, "rb").read()
     if plain[:4] != b"DCX\0":

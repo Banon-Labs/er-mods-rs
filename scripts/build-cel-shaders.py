@@ -48,11 +48,13 @@ import math
 import os
 import re
 import struct
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO = Path(__file__).resolve().parent.parent
 SHADERS = REPO / "crates" / "er-cel-shade" / "shaders"
@@ -494,7 +496,9 @@ def compile_all(dxc: Path, out_dir: Path, ports: dict[str, Port]) -> dict[str, b
     for name, (source, defines) in TARGETS.items():
         out = out_dir / name
         argv = dxc_argv(dxc, SHADERS / source, defines, ports[name].kind, out)
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        # Windows of scripts/starved_or_hung.py: dxc starved of CPU (the check suite's
+        # SCHED_IDLE) gets more; hung or spinning it raises.
+        proc = starved_or_hung.run(argv, text=True, window=TIMEOUT_SECONDS)
         if proc.returncode != 0:
             raise SystemExit(f"dxc failed for {name}:\n{proc.stderr}")
         blobs[name] = out.read_bytes()

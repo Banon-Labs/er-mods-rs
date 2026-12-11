@@ -1000,7 +1000,6 @@ def selftest() -> int:
     # Driving the real subcommand is what proves that wiring, quoting and argument order included.
     # ---------------------------------------------------------------------------------------
     import os
-    import subprocess
 
     # The shared table lives beside this script; `sys.path[0]` already points there when it is run
     # as a script, but say so explicitly so the selftest survives being imported from elsewhere.
@@ -1022,13 +1021,15 @@ def selftest() -> int:
             os.utime(path, (mtime, mtime))
             return path
 
+        # Windows of scripts/starved_or_hung.py: the probe starved under the check suite's
+        # SCHED_IDLE gets more; hung or spinning it raises.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import starved_or_hung
+
         def resolved(name: str) -> str:
-            out = subprocess.run(
+            out = starved_or_hung.run(
                 ["bash", str(probe), "resolve", name, str(game_dir), str(run_dir), str(launch)],
-                capture_output=True,
                 text=True,
-                check=False,
-                timeout=30,
             )
             return out.stdout.strip()
 

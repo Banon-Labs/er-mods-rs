@@ -79,6 +79,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import er_sibling  # noqa: E402
+import starved_or_hung  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 CHECK_SH = REPO / "scripts" / "check.sh"
@@ -723,12 +724,11 @@ def tracked_paths() -> frozenset[str]:
     can only ever name a path in this set.
     """
     try:
-        out = subprocess.run(
+        # Windows of scripts/starved_or_hung.py: git starved under the suite's SCHED_IDLE gets more.
+        out = starved_or_hung.run(
             ["git", "-C", str(REPO), "ls-files", "-z"],
-            capture_output=True,
             text=True,
             check=True,
-            timeout=30,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return frozenset()
@@ -1235,12 +1235,9 @@ def selection_selftest() -> int:
     )
     gitlinks = [
         entry.split("\t", 1)[1]
-        for entry in subprocess.run(
+        for entry in starved_or_hung.run(
             ["git", "-C", str(REPO), "ls-files", "--stage"],
-            capture_output=True,
             text=True,
-            check=False,
-            timeout=30,
         ).stdout.splitlines()
         if entry.startswith("160000 ")
     ]

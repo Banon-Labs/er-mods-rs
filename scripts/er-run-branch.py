@@ -2256,9 +2256,13 @@ def selftest() -> int:
         callable(getattr(_teardown_module(), "teardown", None)),
         "the real er-teardown.py imports and exposes teardown()",
     )
-    refused = subprocess.run(
+    # The selftest's children run under windows of scripts/starved_or_hung.py: starved under the
+    # check suite's SCHED_IDLE they get more; hung or spinning they raise.
+    import starved_or_hung
+
+    refused = starved_or_hung.run(
         [sys.executable, str(Path(__file__).resolve()), "--stamp-only", "--dry-run"],
-        text=True, capture_output=True, timeout=SUBPROCESS_TIMEOUT,
+        text=True, window=SUBPROCESS_TIMEOUT,
     )
     check(
         refused.returncode == 2 and "--dry-run launches nothing" in refused.stderr,
@@ -2278,11 +2282,10 @@ def selftest() -> int:
     os.sched_setaffinity(0, narrow)
     try:
         with er_run_lib.game_cpu_affinity():
-            child = subprocess.Popen(
+            child_out = starved_or_hung.run(
                 [sys.executable, "-c", "import os; print(','.join(map(str, sorted(os.sched_getaffinity(0)))))"],
-                stdout=subprocess.PIPE, text=True,
-            )
-        child_out, _ = child.communicate(timeout=SUBPROCESS_TIMEOUT)
+                text=True, window=SUBPROCESS_TIMEOUT,
+            ).stdout
         after = os.sched_getaffinity(0)
     finally:
         os.sched_setaffinity(0, before)

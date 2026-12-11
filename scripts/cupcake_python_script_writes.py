@@ -1703,8 +1703,13 @@ def selftest_guard_worktrees() -> list[str]:
     env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
+    # Windows of scripts/starved_or_hung.py: a fixture git starved under the check suite's
+    # SCHED_IDLE gets more; a hung or spinning one raises.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import starved_or_hung
+
     def git(*args: str) -> None:
-        proc = subprocess.run(["git", *args], capture_output=True, text=True, env=env, timeout=20)
+        proc = starved_or_hung.run(["git", *args], text=True, env=env, window=20)
         if proc.returncode != 0:
             raise OSError(f"git {' '.join(args[:2])} exited {proc.returncode}: {proc.stderr.strip()}")
 
@@ -1856,7 +1861,11 @@ def selftest_refusals_of_2026_12_06() -> list[str]:
             repo = os.path.join(tmp, "repo")
 
             def git(*args: str) -> None:
-                subprocess.run(["git", *args], capture_output=True, timeout=10, check=True)
+                # Windows of scripts/starved_or_hung.py, not one wall-clock cut.
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import starved_or_hung
+
+                starved_or_hung.run(["git", *args], window=10, check=True)
 
             git("init", "-q", repo)
 

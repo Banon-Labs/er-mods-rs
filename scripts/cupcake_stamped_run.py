@@ -295,11 +295,15 @@ def build_fixture_repo(root: Path, kind: str = "crate") -> dict[str, str]:
     repo.mkdir(parents=True)
     env = clean_env(dict(os.environ))
 
+    # A fixture, never the hook's path: its git runs under windows of scripts/starved_or_hung.py,
+    # so one starved under the check suite's SCHED_IDLE gets more and a hung one still raises.
+    import starved_or_hung
+
     def run(*args: str) -> str:
-        return subprocess.run(
+        return starved_or_hung.run(
             ["git", "-c", "user.name=stamped-run", "-c", "user.email=stamped-run@invalid",
              "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-            cwd=repo, capture_output=True, text=True, check=True, timeout=10, env=env,
+            cwd=repo, text=True, check=True, window=10, env=env,
         ).stdout.strip()
 
     def commit(path: str, message: str) -> str:

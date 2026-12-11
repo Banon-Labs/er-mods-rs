@@ -291,7 +291,12 @@ def selftest() -> int:
                 view.wait()
         # An agent that already ended: the view shows it all and exits.
         append(main, task_stop(aid))
-        out = subprocess.run(view_argv(str(agent), linger=0), capture_output=True, text=True, timeout=20).stdout
+        # Windows of scripts/starved_or_hung.py: a view starved under the check suite's SCHED_IDLE
+        # gets more; one still following (asleep) is judged hung and raises.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import starved_or_hung
+
+        out = starved_or_hung.run(view_argv(str(agent), linger=0), text=True, window=20).stdout
         check("an agent that already ended is shown and closes",
               ("fake-marker-two" in out, "stopped: TaskStop named it" in out), (True, True))
     print("selftest ok" if not bad else "selftest FAILED")

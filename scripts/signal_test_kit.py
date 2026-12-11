@@ -33,6 +33,9 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (a starved signal gets more windows; a hung one is still raised)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The bound every copy used but one. scripts/check-no-timeouts.py holds subprocess timeouts at or
 # under 30 s, as a literal or a module constant, so the two bounds callers use are both named here.
@@ -110,14 +113,15 @@ def invoke(signal: Path, hook_event: dict, *, cwd: Path | None = REPO_ROOT, env:
     """Pipe `hook_event` as JSON to `bash <signal>`; output captured as text, exit code unchecked.
 
     `cwd=None` runs it in the caller's own directory, `env=None` with the caller's environment.
-    `timeout` is SIGNAL_TIMEOUT_SECONDS or SHORT_SIGNAL_TIMEOUT_SECONDS; anything else raises."""
-    kwargs = {"input": json.dumps(hook_event), "cwd": cwd, "text": True, "capture_output": True, "env": env}
-    if timeout == SHORT_SIGNAL_TIMEOUT_SECONDS:
-        return subprocess.run(["bash", str(signal)], timeout=SHORT_SIGNAL_TIMEOUT_SECONDS, **kwargs)
-    if timeout != SIGNAL_TIMEOUT_SECONDS:
+    `timeout` is SIGNAL_TIMEOUT_SECONDS or SHORT_SIGNAL_TIMEOUT_SECONDS; anything else raises. It is
+    one window of scripts/starved_or_hung.py: a signal starved of CPU under the check suite's
+    SCHED_IDLE gets more windows, and one that is hung or spinning raises `NoAnswer`, a
+    TimeoutExpired."""
+    if timeout not in (SIGNAL_TIMEOUT_SECONDS, SHORT_SIGNAL_TIMEOUT_SECONDS):
         raise ValueError(f"signal timeout must be {SIGNAL_TIMEOUT_SECONDS} or {SHORT_SIGNAL_TIMEOUT_SECONDS} s, "
                          f"not {timeout}")
-    return subprocess.run(["bash", str(signal)], timeout=SIGNAL_TIMEOUT_SECONDS, **kwargs)
+    return starved_or_hung.run(["bash", str(signal)], input=json.dumps(hook_event), cwd=cwd, text=True,
+                               env=env, window=timeout)
 
 
 def run_signal(signal: Path, events: list[dict] | None, *, event_name: str = "Stop",

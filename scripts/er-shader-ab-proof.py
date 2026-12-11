@@ -100,6 +100,7 @@ sys.path.insert(0, str(SCRIPTS))
 # The inotify watch, the game's directory and the run-state root, shared with the launchers.
 import er_frida  # noqa: E402
 import er_run_lib  # noqa: E402
+import starved_or_hung  # noqa: E402
 
 AGENT = SCRIPTS / "frida" / "shader-editor-stats.js"
 CAPTURE = SCRIPTS / "capture-er-window.py"
@@ -243,12 +244,12 @@ def load_pixels(image: pathlib.Path, size: tuple[int, int]) -> bytes:
         raise ProofInvalid("ImageMagick (magick or convert) is needed to read the photographs")
     width, height = size
     try:
-        result = subprocess.run(
+        # Windows of scripts/starved_or_hung.py: starved under the check suite's SCHED_IDLE the
+        # decode gets more; hung or spinning it raises (a TimeoutExpired).
+        result = starved_or_hung.run(
             [magick, str(image), "-filter", "Box", "-resize", f"{width}x{height}!",
              "-depth", "8", "ppm:-"],
-            capture_output=True,
-            timeout=CONVERT_TIMEOUT_SECONDS,
-            check=False,
+            window=CONVERT_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
         raise ProofInvalid(f"reading {image.name} timed out") from None
@@ -1001,15 +1002,13 @@ def run_agent_in_node(source: str, stats_bytes: bytes, unfaithful_at: int) -> di
     node = shutil.which("node")
     if node is None:
         return None
-    result = subprocess.run(
+    result = starved_or_hung.run(
         [node, "-e", NODE_HARNESS],
         input=json.dumps(
             {"source": source, "stats_hex": stats_bytes.hex(), "unfaithful_at": unfaithful_at}
         ),
-        capture_output=True,
         text=True,
-        timeout=NODE_TIMEOUT_SECONDS,
-        check=False,
+        window=NODE_TIMEOUT_SECONDS,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[-400:])

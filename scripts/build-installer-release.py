@@ -70,6 +70,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from me3_dll_list import shipped_artifacts  # noqa: E402
+import starved_or_hung  # noqa: E402  (path set above)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TARGET_DIR = REPO_ROOT / "target" / "x86_64-pc-windows-msvc" / "release"
@@ -190,12 +191,13 @@ Built from commit {commit}.
 
 def verify_self_contained(elf: Path, expected: int) -> None:
     """Ask the binary itself whether it carries every mod. Refuse the release if not."""
+    # Windows of scripts/starved_or_hung.py: a selfcheck starved of CPU (the check suite's
+    # SCHED_IDLE) gets more; a hung or spinning one raises NoAnswer, a TimeoutExpired.
     try:
-        finished = subprocess.run(
+        finished = starved_or_hung.run(
             [str(elf), "--selfcheck"],
-            capture_output=True,
             text=True,
-            timeout=SELFCHECK_TIMEOUT_SECONDS,
+            window=SELFCHECK_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired) as err:
         raise SystemExit(f"could not run {elf} --selfcheck: {err}") from err

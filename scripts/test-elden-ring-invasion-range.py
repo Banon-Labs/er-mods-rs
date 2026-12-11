@@ -1,10 +1,12 @@
 import importlib.util
 import pathlib
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "elden_ring_invasion_range.py"
@@ -147,7 +149,9 @@ class InvasionRangeTests(unittest.TestCase):
             game_system.write_bytes(build_game_system_param())
             reinforce.write_bytes(build_reinforce_param())
 
-            completed = subprocess.run(
+            # One window of scripts/starved_or_hung.py: starved under the suite's SCHED_IDLE the
+            # CLI gets more; hung or spinning it raises.
+            completed = starved_or_hung.run(
                 [
                     sys.executable,
                     str(SCRIPT),
@@ -164,10 +168,8 @@ class InvasionRangeTests(unittest.TestCase):
                     "regular",
                 ],
                 text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
                 check=True,
-                timeout=CLI_RUN_TIMEOUT_S,
+                window=CLI_RUN_TIMEOUT_S,
             )
 
         self.assertIn("Rune level sent to server: 15", completed.stdout)

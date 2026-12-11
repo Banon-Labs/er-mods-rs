@@ -32,10 +32,11 @@ from __future__ import annotations
 import os
 import re
 import signal
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import starved_or_hung  # sits beside this script in scripts/
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -117,8 +118,10 @@ def write_fixture(tmp: Path, reporter_patch: tuple[str, str] | None = None) -> P
 def stage_events(fixture: Path, stage: str) -> tuple[int, list[list[str]]]:
     read_end, write_end = os.pipe()
     env = {**os.environ, "ER_CHECK_PROGRESS_FD": str(write_end)}
-    proc = subprocess.run(["bash", str(fixture), "--stage", stage], env=env, pass_fds=(write_end,),
-                          capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+    # Windows of scripts/starved_or_hung.py rather than one wall-clock bound: a fixture starved
+    # under the suite's SCHED_IDLE gets more; a hung or spinning one raises NoAnswer.
+    proc = starved_or_hung.run(["bash", str(fixture), "--stage", stage], env=env, pass_fds=(write_end,),
+                               text=True, window=TIMEOUT_SECONDS)
     os.close(write_end)
     with os.fdopen(read_end, encoding="utf-8") as events:
         rows = [line.rstrip("\n").split("\t") for line in events]
@@ -148,8 +151,8 @@ def main() -> int:
         read_end, write_end = os.pipe()
         os.close(read_end)
         env = {**os.environ, "ER_CHECK_PROGRESS_FD": str(write_end)}
-        proc = subprocess.run(["bash", str(fixture), "--stage", "alpha"], env=env, pass_fds=(write_end,),
-                              capture_output=True, timeout=TIMEOUT_SECONDS)
+        proc = starved_or_hung.run(["bash", str(fixture), "--stage", "alpha"], env=env, pass_fds=(write_end,),
+                                   window=TIMEOUT_SECONDS)
         os.close(write_end)
         check("a stage whose reader has gone dies of SIGPIPE at its next report",
               proc.returncode == -signal.SIGPIPE, f"exit {proc.returncode}")
@@ -157,10 +160,10 @@ def main() -> int:
         try:
             # Bytes, not text: text mode turns every `\r` into `\n`, which is the one character
             # the redrawn line is made of.
-            proc = subprocess.run(["bash", str(fixture)], capture_output=True,
-                                  timeout=TIMEOUT_SECONDS, start_new_session=True)
-        except subprocess.TimeoutExpired:
-            check(f"the live fan-out ends (it was still running after {TIMEOUT_SECONDS}s)", False)
+            proc = starved_or_hung.run(["bash", str(fixture)], window=TIMEOUT_SECONDS,
+                                       start_new_session=True)
+        except starved_or_hung.NoAnswer as exc:
+            check(f"the live fan-out ends (it gave no answer: {exc})", False)
             print(f"[test-check-sh-live] {failures + 1} failure(s)")
             return 1
         out = proc.stdout.decode("utf-8", "replace")

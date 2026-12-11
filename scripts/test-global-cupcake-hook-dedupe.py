@@ -25,9 +25,10 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
+
+import starved_or_hung  # sits beside this script in scripts/
 
 HOOK = os.environ.get("GLOBAL_HOOK_UNDER_TEST") or os.path.expanduser("~/.claude/hooks/cupcake-hook.sh")
 FAILURES: list[str] = []
@@ -97,7 +98,9 @@ def run(base: str, root: str | None, event: dict | str, config: str, extra: dict
         env["CLAUDE_PROJECT_DIR"] = root
     env.update(extra or {})
     raw = event if isinstance(event, str) else json.dumps(event)
-    proc = subprocess.run(["bash", HOOK], input=raw, capture_output=True, text=True, env=env, cwd=base, timeout=30)
+    # Windows of scripts/starved_or_hung.py, not one wall-clock cut: a wrapper starved under the
+    # suite's SCHED_IDLE gets more; a hung or spinning one raises NoAnswer.
+    proc = starved_or_hung.run(["bash", HOOK], input=raw, text=True, env=env, cwd=base)
     return os.path.exists(log), proc.stdout, proc.returncode
 
 

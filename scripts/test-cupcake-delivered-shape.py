@@ -256,14 +256,11 @@ def opa_eval(query: str, *files: Path, input_doc: dict | None = None):
     if input_doc is not None:
         args.append("--stdin-input")
     args.append(query)
-    result = subprocess.run(
+    result = _run_bounded(
         args,
         cwd=REPO_ROOT,
         input=json.dumps(input_doc) if input_doc is not None else None,
         text=True,
-        capture_output=True,
-        check=False,
-        timeout=25,
     )
     if result.returncode != 0:
         raise Failure(f"opa eval failed for {query!r}:\n{result.stdout}\n{result.stderr}")

@@ -36,12 +36,12 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from repo_source_scan import rust_source_files  # noqa: E402 - the sys.path line above
+import starved_or_hung  # noqa: E402 - the sys.path line above
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "check.yml"
@@ -91,31 +91,30 @@ def referenced_items(sources: dict[str, str]) -> dict[str, set[str]]:
 
 def pinned_sources(sibling: Path, rev: str) -> str | None:
     """Concatenate every `.rs` file in the pinned revision, or None when it is not available."""
-    probe = subprocess.run(
+    # Each git runs under windows of scripts/starved_or_hung.py: starved under the suite's
+    # SCHED_IDLE it gets more; hung or spinning it raises.
+    probe = starved_or_hung.run(
         ["git", "-C", str(sibling), "cat-file", "-t", rev],
-        capture_output=True,
         text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if probe.returncode != 0 or probe.stdout.strip() != "commit":
         return None
-    listing = subprocess.run(
+    listing = starved_or_hung.run(
         ["git", "-C", str(sibling), "ls-tree", "-r", "--name-only", rev],
-        capture_output=True,
         text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if listing.returncode != 0:
         return None
     files = [f for f in listing.stdout.splitlines() if f.endswith(".rs")]
     if not files:
         return None
-    blobs = subprocess.run(
+    blobs = starved_or_hung.run(
         ["git", "-C", str(sibling), "cat-file", "--batch"],
         input="".join(f"{rev}:{f}\n" for f in files),
-        capture_output=True,
         text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     return blobs.stdout if blobs.returncode == 0 else None
 

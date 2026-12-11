@@ -345,6 +345,11 @@ def selftest() -> int:
     import tempfile
     from pathlib import Path
 
+    # The selftest's git and signal runs are judged by scripts/starved_or_hung.py rather than cut
+    # at a wall-clock bound: starved under the check suite's SCHED_IDLE they get more windows.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import starved_or_hung
+
     failures: list[str] = []
 
     def case(label: str, got: object, want: object) -> None:
@@ -417,9 +422,8 @@ def selftest() -> int:
                 env = {k: v for k, v in os.environ.items() if k not in GIT_PINS}
 
                 def git(*args: str, cwd: Path = repo) -> str:
-                    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd,
-                                          capture_output=True, text=True, check=True, timeout=10,
-                                          env=env).stdout.strip()
+                    return starved_or_hung.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd,
+                                               text=True, check=True, window=10, env=env).stdout.strip()
 
                 repo.mkdir()
                 git("init", "-q", "-b", "main", ".")
@@ -528,8 +532,8 @@ def selftest() -> int:
                 if session is not None:
                     env[SESSION_OVERRIDE_ENV] = json.dumps(session)
                 event = {"hook_event_name": "Stop", "transcript_path": str(transcript), "cwd": tmp}
-                proc = subprocess.run(["bash", str(signal)], input=json.dumps(event), text=True,
-                                      capture_output=True, timeout=20, env=env)
+                proc = starved_or_hung.run(["bash", str(signal)], input=json.dumps(event), text=True,
+                                           window=20, env=env)
                 return proc.stdout.strip()
 
             refs = f"{real} chore/cleanup-wave2\n"

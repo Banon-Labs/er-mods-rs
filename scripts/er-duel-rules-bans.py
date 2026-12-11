@@ -295,8 +295,12 @@ def selftest() -> int:
         probe = ("const A = require(process.argv[1]); const fs = require('fs');"
                  "const r = A.readConfig(fs.readFileSync(process.argv[2], 'utf8'));"
                  "console.log(JSON.stringify([r.problems, A.describeConfig(r.config)]));")
-        done = subprocess.run([node, '-e', probe, str(AGENT), str(path)], capture_output=True,
-                              text=True, timeout=20)
+        # Windows of scripts/starved_or_hung.py: node starved under the check suite's SCHED_IDLE
+        # gets more; hung or spinning it raises.
+        sys.path.insert(0, str(HERE))
+        import starved_or_hung
+
+        done = starved_or_hung.run([node, '-e', probe, str(AGENT), str(path)], text=True, window=20)
         # The probe prints exactly one line, so read only the last one. Whatever runs `node` may
         # print first: the proto shim writes "Detected an AI agent environment, printing as NDJSON"
         # to stdout on some invocations when AI_AGENT is set (measured 2026-10-19).
