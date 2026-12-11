@@ -1291,9 +1291,15 @@ Here, the forms that price every build and objective line (`OutcomeForm`, `Follo
 through `_StrikeForm`: the runs of strikes that land per key (`strike_segments`, no worth, no
 poise) once per form, then per build its worth and its poise. The attacker's poise is each line's
 own (`line_poise`): an attacker build's set ('rule' 'fp_plan' 'menu_poise', line-fit's armor for
-a fitted line), an adjusted objective line its attacker line's, and the RL window's median build
-(62 at RL 150, `SpellModel.defender`, **INFERRED**) for the distance basis and a minimum line,
-which have no armor. A follow-up is struck at its earliest press: a defender who does not roll
+a fitted line), an adjusted objective line its attacker line's, a minimum line the set every line
+with no fit wears (`lightest_armor` at the melee poise floor, `Context.floor_poise`, as
+`given_builds` and `attacker_builds`' fallback dress a line), and for the distance basis the RL
+window's median build (62 at RL 150, `SpellModel.defender`, **INFERRED**), which it mirrors for
+max HP too (`line_hp`). Before version 34 a minimum line read the defender's 62 as well, though its
+max HP was its own VIG's, so its nets differed from the adjusted line's by poise as well as by
+stats: the Zamor Curved Sword's skill (1168) netted -114.60 at the minimum line, the distance
+basis's number, against -108.93 at the adjusted Quality line (**MEASURED**, `--only 'Zamor Ice
+Storm'`). A follow-up is struck at its earliest press: a defender who does not roll
 shows the attacker nothing to delay for (`FollowupModel`). `geo_fingerprint` reads the windows,
 and the homing batch flies the run's end, 3.69 m, with the situations' distances.
 
@@ -2493,7 +2499,10 @@ no corpus build (`objective_lines`; JSON `entities[key].objective`, `--show`, pa
   the line itself.
 - **minimum**: the lowest-RL character that meets the requirements exactly: per starting class
   (`CharaInitParam`), each attribute at its base or its requirement, whichever is higher, and the
-  class whose line has the lowest RL (`minimum_line`, 'from_class'). Each attribute's lowest base
+  class whose line has the lowest RL (`minimum_line`, 'from_class'). It has no loadout of its
+  own, so it wears what every line with no fit wears: the lightest set at the melee poise floor,
+  whose menu poise the defender's strike reads (`line_poise`); its max HP is its VIG's. Each
+  attribute's lowest base
   over every class would be a line no class has (RL -1 for the Zamor Curved Sword's STR 16 / DEX
   18, **MEASURED** on the first try).
 

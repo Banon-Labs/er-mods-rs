@@ -333,7 +333,8 @@ damage stats, `OutcomeForm` nets per situation, their weighted mean as 'mean_net
   its mean net is the build's (selftest).
 - 'minimum': the lowest-RL character that meets the requirements exactly: per starting class, each
   attribute at its base or its requirement, whichever is higher, and the class whose line has the
-  lowest RL (`minimum_line`, 'from_class').
+  lowest RL (`minimum_line`, 'from_class'). Its max HP is its VIG's (`line_hp`) and its poise the
+  set every line with no fit wears, the lightest at the melee poise floor (`line_poise`).
 
 A skill rides the group weapon `build_job` picks at the line (of the group weapons the line can
 wield, the one whose skill damage is largest there; both lines meet the distance basis's carrier's
@@ -519,7 +520,7 @@ def line_hp(c, line=None, build=None):
 
 
 #: Bump when what the cache holds changes meaning; what each bump changed is in git history.
-SIMILARITY_VERSION = 33
+SIMILARITY_VERSION = 34
 #: The distance basis: every damage stat 99, so every attack is wieldable and castable. No
 #: character at the RL window has it (with 10 `VIG`, `MND` and `END` it is RL 446), so nothing that
 #: compares damage or FP is read on it: dominance is read per attacker build (`attacker_builds`).
@@ -704,6 +705,9 @@ class Context:
         self.usage = None
         #: The melee poise floor the made lines' armor is read at (`given_builds`' default).
         self.poise_floor = None
+        #: The menu poise of `lightest_armor` at that floor, the set every line with no fit wears: what
+        #: a minimum line's poise is (`line_poise`). None when the builds are given.
+        self.floor_poise = None
         hp, load, fp = resource_curves()
         if builds is None:
             # Every line is line-fit's on its own kit (`fitted_lines`); the corpus gives usage: the
@@ -724,6 +728,10 @@ class Context:
             # the workers that fork this context do not carry it.
             F = _line_fit()
             world = F.GameWorld(rl)
+            if self.armor:
+                # `fp_plan`'s 'menu_poise' for that set: armor poise over toughness cut, no stat read.
+                worn = world.named_set(self.armor['pieces'])
+                self.floor_poise = round(float(worn['armor_poise'] / worn['tcut']), 1)
             fitted = fitted_lines(F, world, self.usage, catalysts=self.catalysts)
 
             def plan(stats):
@@ -979,13 +987,27 @@ def paid_share(rule, cost):
 
 def line_poise(c, line=None, build=None):
     """The menu poise the defender's strike reads of an attacker line (`er-mechanics-spells`
-    `strike_breaks`): an attacker build's own set ('rule' 'fp_plan' 'menu_poise', its armor's poise
-    over its toughness cut: line-fit's armor for a fitted line), an objective line's attacker line's
-    (an adjusted line keeps its VIG, `END` and armor, `objective_row`), and None for a line with no
-    armor of its own (a minimum line, the distance basis): `net_parts`' default, the RL window's
-    median build (`SpellModel.defender` 'poise', `INFERRED`)."""
+    `strike_breaks`), each line's own, as `line_hp` reads each line's own HP:
+
+    - an attacker build: its own set ('rule' 'fp_plan' 'menu_poise', its armor's poise over its
+      toughness cut: line-fit's armor for a fitted line);
+    - an adjusted objective line: its attacker line's (it keeps that line's VIG, `END` and armor,
+      `objective_row`);
+    - a minimum line: the set every line with no fit wears (`Context.floor_poise`: `lightest_armor`
+      at the melee poise floor, as `attacker_builds`' fallback and `given_builds` dress a line), a
+      stat line with no loadout of its own. Before version 34 it read the defender's own poise, the
+      RL window's median build's, so its nets differed from the adjusted line's by poise as well as
+      by stats (the Zamor Curved Sword's skill: minimum -114.60, the distance basis's net, against
+      adjusted -108.93, `MEASURED`);
+    - the distance basis (no line, no build): None, `net_parts`' default, the RL window's median
+      build (`SpellModel.defender` 'poise', `INFERRED`): it mirrors the defender it is scored on, its
+      HP too (`line_hp`), since no character has its stats.
+
+    None also for a minimum line of a Context made with its builds given (no armor is read there)."""
     if build is None and line is not None and line.get('from_line'):
         build = next((b for b in c.builds if b['name'] == line['from_line']), None)
+    elif build is None and line is not None:
+        return getattr(c, 'floor_poise', None)
     plan = ((build or {}).get('rule') or {}).get('fp_plan') or {}
     return float(plan['menu_poise']) if plan.get('menu_poise') is not None else None
 
@@ -1845,7 +1867,8 @@ def objective_row(c, line, rec, nets):
     situation, or an error string), the weighted mean `BuildView` gives a build's, paid as a build
     pays: times 'fp_share', the share of its casts the FP plan of the attacker line it started from
     pays (`paid_share` on that build's 'rule', whose VIG, MND and END the adjusted line keeps). A
-    minimum line has no attacker line, HP, armor or FP plan of its own and is not paid (share 1)."""
+    minimum line has no attacker line or FP plan and is not paid (share 1); its HP is its VIG's
+    (`line_hp`) and its poise the set every line with no fit wears (`line_poise`)."""
     if line is None:
         return None
     out = {k: v for k, v in line.items()}
@@ -9955,18 +9978,32 @@ def selftest(timing_log=None, keep_going=False):
     zf = OutcomeForm(c, zd['geo'], zd['roll']) if zd else None
     slash = [i for i, f in enumerate(zf.frames) if f < 30] if zf else []
     zo = zr['objective'] if zr else {}
+    # Its stats move nothing it nets, so the lines differ only by the poise the defender's strike
+    # reads (`line_poise`): the distance basis the defender's own, the adjusted line its attacker
+    # line's set, the minimum line the set every line with no fit wears. Equal poise, equal nets.
+    zp = {nm: line_poise(c, zo[nm]) for nm in OBJECTIVE_LINES} if zo else {}
     check(f"30. the Zamor Curved Sword's skill: its storm bullets ({sorted(h['atk_row'] for h in storm)}) read AECP "
           "50000, which sets no stat flag, so they weigh no stat and their worth is flat; its f24 slash has no dodge "
-          "weight in any situation; so its net is the same at the distance basis and both objective lines "
-          f"({zr and zr['mean_net']:.2f} / {zo and zo['adjusted']['mean_net']:.2f} / {zo and zo['minimum']['mean_net']:.2f})"
-          f" while its full worth is not ({zr and zr['full']} / {zo and zo['adjusted']['full']} / "
-          f"{zo and zo['minimum']['full']})",
+          "weight in any situation; so its objective lines' nets differ only where their poise does (adjusted "
+          f"{zo and zo['adjusted']['mean_net']:.2f} at poise {zp.get('adjusted')}, minimum "
+          f"{zo and zo['minimum']['mean_net']:.2f} at {zp.get('minimum')}; the distance basis {zr and zr['mean_net']:.2f}"
+          f" at the defender's {c.dfn.get('poise')}) while its full worth differs ({zr and zr['full']} / "
+          f"{zo and zo['adjusted']['full']} / {zo and zo['minimum']['full']})",
           zr is not None and len(storm) == 2 and all(h['element_correct_override'] == 50000 for h in storm)
           and bool(a50) and not any(v for k, v in a50.items() if k.startswith('is') and '_by' in k)
           and not any(hit_stat_weights(c, zr['carrier_id'], zr['affinity'], storm).values())
           and bool(slash) and float(np.abs(zf.COEF[:, :, slash]).sum()) == 0.0
-          and abs(zo['adjusted']['mean_net'] - zr['mean_net']) < 0.01 and abs(zo['minimum']['mean_net'] - zr['mean_net']) < 0.01
+          and (zp['adjusted'] != zp['minimum'] or abs(zo['adjusted']['mean_net'] - zo['minimum']['mean_net']) < 0.01)
           and zo['adjusted']['full'] != zo['minimum']['full'])
+    # Every line reads a poise of its own kind (`line_poise`): a minimum line the set every line with no
+    # fit wears, never the defender's; an adjusted line its attacker line's.
+    bad_poise = [(label(r), nm, line_poise(c, r['objective'][nm])) for r in R.values() for nm in OBJECTIVE_LINES
+                 if line_poise(c, r['objective'][nm]) != (c.floor_poise if nm == 'minimum' else
+                                                          line_poise(c, build=lines_by[r['objective'][nm]['from_line']]))]
+    check(f"30. every minimum line reads the poise of the lightest set at the melee floor ({c.floor_poise}, armor "
+          f"{c.armor and c.armor['poise']}), not the defender's ({c.dfn.get('poise')}), and every adjusted line its "
+          f"attacker line's (off: {bad_poise[:3]})",
+          c.floor_poise is not None and not bad_poise)
 
     gfid = SM.by_name["gelmir's fury"]
     # `SpellModel.variants` gives a hold spell whose tap clip casts nothing one cast (its docstring:
