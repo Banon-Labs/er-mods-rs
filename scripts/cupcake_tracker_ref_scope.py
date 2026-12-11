@@ -34,16 +34,21 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The hook's bound: a git that has not answered by then is an allow (`signal` fails open).
 GIT_TIMEOUT_SECONDS = 2
+# The selftest's bound. It judges the answers, not their speed, and it runs in the policy stage
+# under SCHED_IDLE (scripts/lib/cpu-courtesy.sh), where a `git rev-parse` at load 60 took more
+# than 2 s and failed the stage (pre-push of a7f5eba1). Under the 30 s cap of
+# scripts/check-no-timeouts.py.
+SELFTEST_GIT_TIMEOUT_SECONDS = 25
+in_selftest = False
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        capture_output=True,
-        text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-    )
+    argv = ["git", "-C", str(cwd), *args]
+    if in_selftest:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=SELFTEST_GIT_TIMEOUT_SECONDS)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
 
 
 def common_dir(cwd: Path) -> tuple[Path, Path] | None:
@@ -112,6 +117,8 @@ def signal() -> int:
 
 
 def selftest() -> int:
+    global in_selftest
+    in_selftest = True
     failures: list[str] = []
 
     def check(name: str, got: str, want_prefix: str) -> None:
@@ -123,7 +130,7 @@ def selftest() -> int:
         repo, other, wt = base / "repo", base / "other", base / "wt"
         for r in (repo, other):
             r.mkdir()
-            subprocess.run(["git", "init", "-q", str(r)], check=True, timeout=GIT_TIMEOUT_SECONDS)
+            subprocess.run(["git", "init", "-q", str(r)], check=True, timeout=SELFTEST_GIT_TIMEOUT_SECONDS)
         (repo / ".gitignore").write_text("target/\n", encoding="utf-8")
         (repo / "scripts").mkdir()
         (repo / "scripts" / "a.py").write_text("x = 1\n", encoding="utf-8")
@@ -133,7 +140,7 @@ def selftest() -> int:
         for args in (["add", ".gitignore", "scripts/a.py"], ["add", "-f", "target/forced.py"],
                      [*ident, "commit", "-qm", "init", "--no-verify"], ["worktree", "add", "-q", str(wt)]):
             subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
-                           timeout=GIT_TIMEOUT_SECONDS)
+                           timeout=SELFTEST_GIT_TIMEOUT_SECONDS)
 
         check("a tracked file", classify(str(repo / "scripts" / "a.py"), "", repo), "SCANNED\tscripts/a.py")
         check("a new file in a tracked dir", classify(str(repo / "scripts" / "new.py"), "", repo), "SCANNED")
