@@ -82,8 +82,6 @@ import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import starved_or_hung  # noqa: E402  (beside this script; remote hosts get all of scripts/)
 REPO_ROOT = HERE.parent
 #: The main tree, when this checkout is one of its worktrees (`.worktrees/<name>` or
 #: `.claude/worktrees/<name>`); the board cache is shared between them.
@@ -1030,10 +1028,8 @@ def rust_board(b: dict, indent: str = "") -> str:
 
 
 def rustfmt(text: str) -> str:
-    # Windows of scripts/starved_or_hung.py: starved under the check suite's SCHED_IDLE rustfmt
-    # gets more; hung or spinning it raises.
-    run = starved_or_hung.run(["rustfmt", "--edition", "2024", "--emit", "stdout"], input=text,
-                              text=True, window=25)
+    run = subprocess.run(["rustfmt", "--edition", "2024", "--emit", "stdout"], input=text,
+                         capture_output=True, text=True, timeout=25, check=False)
     if run.returncode != 0:
         raise SystemExit(f"rustfmt refused the generated module:\n{run.stderr}")
     return run.stdout
@@ -1861,11 +1857,12 @@ def shard_selftest() -> None:
     plain = shard_script(argv, None)
     assert "systemd-run" not in plain and "; nice -n 10 /home/u/venv/bin/python " in plain, plain
     for script in (scoped, plain, scope_probe_script("r3-boards-probe-1.scope"), CAPACITY_PROBE):
-        syntax = starved_or_hung.run(["sh", "-n", "-c", script], text=True, window=SH_SELFTEST_SECONDS)
+        syntax = subprocess.run(["sh", "-n", "-c", script], capture_output=True, text=True,
+                                timeout=SH_SELFTEST_SECONDS, check=False)
         assert syntax.returncode == 0, (script, syntax.stderr)
     # The plain wrapper passes the shard's exit status through and says it in the log.
-    ran = starved_or_hung.run(["sh", "-c", shard_script(["python3", "-c", "raise SystemExit(3)"], None)],
-                              text=True, window=SH_SELFTEST_SECONDS)
+    ran = subprocess.run(["sh", "-c", shard_script(["python3", "-c", "raise SystemExit(3)"], None)],
+                         capture_output=True, text=True, timeout=SH_SELFTEST_SECONDS, check=False)
     assert ran.returncode == 3 and ran.stdout == "shard exit 3\n", (ran.returncode, ran.stdout, ran.stderr)
     assert shard_outcome(0, True) is None
     assert shard_outcome(OOM_EXIT, True) == "was killed at its 3 GiB memory cap"

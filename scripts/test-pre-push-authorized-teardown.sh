@@ -37,7 +37,8 @@ printf '#!/usr/bin/env bash\nexit "$(cat "$PRE_PUSH_TD_EVIDENCE")"\n' >"$fixture
 printf 'import sys\nsys.exit(0)\n' >"$fixture/scripts/er-change-scope.py"
 printf 'import sys\nsys.exit(0)\n' >"$fixture/scripts/ci-gate-portability.py"
 printf 'print("lint")\n' >"$fixture/scripts/check-stages.py"
-cp -f "$repo_root/scripts/er-pre-push-clear.py" "$repo_root/scripts/er_run_lib.py" "$fixture/scripts/"
+cp -f "$repo_root/scripts/er-pre-push-clear.py" "$repo_root/scripts/er_run_lib.py" \
+    "$repo_root/scripts/starved_or_hung.py" "$fixture/scripts/"
 cat >"$fixture/scripts/er-teardown.py" <<'PY'
 import os, sys
 marker = os.environ["PRE_PUSH_TD_GAME"]
