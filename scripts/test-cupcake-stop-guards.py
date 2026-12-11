@@ -187,6 +187,23 @@ CASES = [
         "must still halt",
     ),
     Case(
+        "idle_hold_accounting_six_tasks.jsonl",
+        None,
+        "session 1c016547, verbatim: with six shells running, 'Blocked on b119aaahg, the xwin "
+        "type-check. b26z99wea and b1p1h3phn run pre-push suites; bby3l7sqv watches them. ...' "
+        "(183 chars, four sentences) was halted as a verbose pause, and every shorter closer by "
+        "no_unexplained_running_tasks. A clause per running task is not counted, so neither guard "
+        "may halt it",
+        live=("b119aaahg", "b26z99wea", "b1p1h3phn", "bby3l7sqv", "bqhx86usz", "bnl89call"),
+    ),
+    Case(
+        "idle_hold_accounting_six_tasks_recap.jsonl",
+        "paused while blocked on a background task",
+        "the same closer with four sentences of findings and plans between the blocker and the "
+        "task clauses: the accounting is free, the recap still halts",
+        live=("b119aaahg", "b26z99wea", "b1p1h3phn", "bby3l7sqv", "bqhx86usz", "bnl89call"),
+    ),
+    Case(
         "authority_agreement.jsonl",
         "authority-coded agreement",
         "turn opens with \"You're right\" -- banned agreement phrasing (2026-07-17 directive)",
