@@ -7014,7 +7014,8 @@ def json_doc(res, an, a):
 
 #: What reads damage and FP, so holds only for the build it is read at (per attacker build), and
 #: what does not (the distance basis, every damage stat 99: scale-free shares, so it barely moves
-#: with the build; `MEASURED`, the Zamor tap at 4x its worth is D_rel 0.0098 from itself).
+#: with the build; `MEASURED`, the Zamor tap at 4x its worth is D_rel 0.0990 from itself, under the
+#: 0.1 twin cut; selftest check 5).
 BUILD_DEPENDENT = ('dominance', 'redundant lists', 'frontiers', 'own-variant edges', 'spell rollup',
                    "the 'punished' flags of each build")
 BUILD_INDEPENDENT = ('matrices', 'twins', 'cross-type matches', 'contains', 'families', 'neighbours',
@@ -10040,7 +10041,9 @@ def selftest(timing_log=None, keep_going=False):
           None not in (ztap, zch, zsk, gps, gsk, pps, psk) and bool(rsl))
 
     # 1. net_parts against net_values, with and without the memo.
-    def inputs_of(r):
+    def inputs_of(r, status=True):
+        """Spell entity `r`'s inputs as the run builds them; without `status`, its geometry carries
+        no status build-up (check 5's damage-only reading)."""
         mid = r['id']
         v = next(x for x in SM.evaluate(mid, next(cc for cc in c.cats if SM.can_cast(mid, cc)), c.stats, (), None,
                                        c.dfn, False, True) if x['variant'] == r['variant'])
@@ -10052,7 +10055,8 @@ def selftest(timing_log=None, keep_going=False):
                                 'weapon': cat_['base']}, damaging=SM.spell_node_damaging, missing=[])
         SM.attach_caught(mid, geo, v['hits'], value)
         # The status each list builds, as `spell_scoring` gives it (version 30).
-        annotate_status(c, geo, spell_status_ws(c))
+        if status:
+            annotate_status(c, geo, spell_status_ws(c))
         return {'geo': geo, 'value': value, 'value_one': one, 'roll': v['roll']}
 
     def spell_inputs(r):
@@ -10103,22 +10107,45 @@ def selftest(timing_log=None, keep_going=False):
     # 5. Scale-free pressed at once while his choice to strike or roll holds; the choice is not (it
     # weighs the worth against the R1's fixed cost), nor is the best option (it picks the run-in by
     # the net).
-    x = inputs_of(ztap)
-    scaled = {k: {**x, 'value': {f: k * v for f, v in x['value'].items()},
-                  'value_one': {f: k * v for f, v in x['value_one'].items()}} for k in (1, 2, 4)}
-    p1, p2, p4 = (profile_arrays(c, scaled[k]) for k in (1, 2, 4))
-    s1, s2, s4 = (np.array([p['now']['strike'] for p in S.net_parts_aims(
-        c.A, scaled[k]['geo'], scaled[k].get('aims'), scaled[k]['value'], c.pairs, scaled[k]['roll'], c.strikes,
-        scaled[k]['value_one'], defender=c.dfn)]) for k in (1, 2, 4))
+    #
+    # Two parts of the worth are not linear in the damage, so the land share is read scale-free only
+    # where neither binds (`MEASURED` on this tap at the distance basis): the cap of a catch
+    # at each pool build's health (`er-mechanics-ashes.hp_cap`, version 21: min(x, hp) per build),
+    # and the status HP of a proc (`status_full`, version 30), which is the defender's health rate and
+    # a fixed point, gated by his resistance, so a hit at 4x its damage procs for the same HP. Its
+    # full worth, the land share's divisor, is 797.8 damage plus 212.2 frost HP; where he strikes at
+    # once the strike cuts the storm before a proc (0.06 HP of status in what lands), so the share
+    # rose from 0.0324 to 0.0383 at 4x on 405 situations (0.154 of the weight). With no status
+    # build-up the same situations still moved by up to 3.0e-4 at 4x: the strike's kept catches
+    # reach the low-health pool builds' cap. So the damage-only scale-free reading scales the worth
+    # down (1/2, 1/4, exact in binary floating point) on the tap with no status, where no cap binds;
+    # the chances (pun_now) are read at 2x and 4x on the tap as the run scores it, since neither cap
+    # nor status touches them.
+    def at_scales(x, ks):
+        sc = {k: {**x, 'value': {f: k * v for f, v in x['value'].items()},
+                  'value_one': {f: k * v for f, v in x['value_one'].items()}} for k in ks}
+        ps = [profile_arrays(c, sc[k]) for k in ks]
+        ss = [np.array([p['now']['strike'] for p in S.net_parts_aims(
+            c.A, sc[k]['geo'], sc[k].get('aims'), sc[k]['value'], c.pairs, sc[k]['roll'], c.strikes,
+            sc[k]['value_one'], defender=c.dfn)]) for k in ks]
+        return ps, ss
+    (p1, p2, p4), (s1, s2, s4) = at_scales(inputs_of(ztap), (1, 2, 4))
     same = (s1 == s2) & (s1 == s4)
+    (q1, qh, qq), (t1, th, tq) = at_scales(inputs_of(ztap, status=False), (1, 0.5, 0.25))
+    same0 = (t1 == th) & (t1 == tq)
     d14 = float(d_rel_rows(rel_profile(p1), rel_profile(p4), c.w)[0, 0])
     moved = float(np.abs(p4['pun'] - p1['pun']).max())
-    check(f'5. Zamor tap at 2x and 4x its worth: land_now and pun_now as they were wherever he strikes at all three '
-          f'or rolls at all three ({float(c.w[same].sum() / c.W):.3f} of the weight; he strikes at once on '
-          f'{float(c.w[s1].sum() / c.W):.3f} at 1x, {float(c.w[s4].sum() / c.W):.3f} at 4x); the best option moves '
-          f'(pun by up to {moved:.3f} in one situation), D_rel to itself {d14:.4f} at 4x, under --twin',
-          bool(same.any()) and all(np.array_equal(p[k][same], p1[k][same]) for p in (p2, p4)
-                                   for k in ('land_now', 'pun_now')) and d14 < a.twin)
+    check(f'5. Zamor tap at 2x and 4x its worth: pun_now as it was wherever he strikes at all three or rolls at all '
+          f'three ({float(c.w[same].sum() / c.W):.3f} of the weight; he strikes at once on '
+          f'{float(c.w[s1].sum() / c.W):.3f} at 1x, {float(c.w[s4].sum() / c.W):.3f} at 4x); with no status at 1/2 '
+          f'and 1/4 its worth, land_now and pun_now as they were wherever his choice holds '
+          f'({float(c.w[same0].sum() / c.W):.3f} of the weight, {int((same0 & (q1["land_now"] > 0)).sum())} '
+          f'situations landing); the best option moves (pun by up to {moved:.3f} in one situation), D_rel to itself '
+          f'{d14:.4f} at 4x, under --twin',
+          bool(same.any()) and all(np.array_equal(p['pun_now'][same], p1['pun_now'][same]) for p in (p2, p4))
+          and bool(same0.any()) and bool((same0 & (q1['land_now'] > 0)).any())
+          and all(np.array_equal(q[k][same0], q1[k][same0]) for q in (qh, qq) for k in ('land_now', 'pun_now'))
+          and d14 < a.twin)
 
     # 7. Reasons.
     def reasons(name):
