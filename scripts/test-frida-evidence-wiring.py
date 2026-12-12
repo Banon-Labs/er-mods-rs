@@ -32,11 +32,6 @@ import threading
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-# How many yields to spend waiting for the watcher thread to reach a given point. A bound, not a
-# wait: every loop below exits on an observed state change and this only stops a broken build from
-# spinning forever.
-SPIN_LIMIT = 200_000
-
 
 def load(name: str, filename: str):
     """A hyphenated script as a module. No `import` statement can spell these names."""
@@ -71,10 +66,48 @@ class FakeScript:
         self.loaded = False
 
 
-class FakeSession:
+class Milestones:
+    """Points the watcher has reached, which the driver thread waits on as events.
+
+    The driver used to poll for them with a fixed number of `os.sched_yield()` calls. That count is
+    a wall-clock bound in disguise: a yield returns at once whenever the watcher's thread is not
+    holding the GIL, and `watch.run` spends its setup blocked (the `worker.join` in
+    `er_frida._bounded`, the inotify setup), so 200 000 yields lasted about 0.15 s here. On CI run
+    48916847692 (PR #757) the watcher took 0.34 s from "connected" to "attached", the driver ran out
+    of yields first, gave up with 0 messages sent, and the 20 s watchdog ended the watch -- three
+    failures for code nothing in that PR touched. An event wait has no such bound: the driver
+    sleeps until the watcher reaches the point, or until `run` has returned without reaching it.
+    """
+
+    FINISHED = "finished"
+
     def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._reached: set = set()
+
+    def mark(self, name: str) -> None:
+        with self._cond:
+            self._reached.add(name)
+            self._cond.notify_all()
+
+    def wait(self, name: str) -> bool:
+        """Block until `name` is reached (True) or the watch has finished without it (False).
+
+        No timeout: `one_watch` marks `FINISHED` when `run` returns, and its watchdog is what bounds
+        a `run` that never does.
+        """
+        with self._cond:
+            self._reached.add(f"waiting:{name}")
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: name in self._reached or self.FINISHED in self._reached)
+            return name in self._reached
+
+
+class FakeSession:
+    def __init__(self, milestones: Milestones) -> None:
         self.scripts: list = []
         self.handlers: dict = {}
+        self.milestones = milestones
 
     def create_script(self, _source: str) -> FakeScript:
         script = FakeScript()
@@ -83,6 +116,28 @@ class FakeSession:
 
     def on(self, event, callback) -> None:
         self.handlers[event] = callback
+        if event == "detached":
+            self.milestones.mark("detached")
+
+
+class SignalSpy:
+    """`watch`'s `signal` module, with `signal.signal` reporting each install as a milestone.
+
+    Everything else is the real module. The mark comes after the real install returns, so a driver
+    woken by it sees the watcher's handler in place.
+    """
+
+    def __init__(self, milestones: Milestones) -> None:
+        self._milestones = milestones
+
+    def __getattr__(self, name: str):
+        return getattr(signal, name)
+
+    def signal(self, signum, handler):
+        previous = signal.signal(signum, handler)
+        if signum == signal.SIGTERM and handler not in (signal.SIG_DFL, signal.SIG_IGN, None):
+            self._milestones.mark("sigterm-handler")
+        return previous
 
 
 class FakeDevice:
@@ -93,6 +148,11 @@ class FakeDevice:
         self.pid = pid
 
     def enumerate_processes(self) -> list:
+        # Held until the driver is already waiting for the detach handler, so every watch here runs
+        # the interleaving CI run 48916847692 hit by chance: the driver waiting while the watcher is
+        # still blocked in its setup, before it has attached. It runs on `er_frida._bounded`'s
+        # worker thread, so holding it blocks `run` exactly where a slow server would.
+        self.session.milestones.wait("waiting:detached")
         return [FakeProcess(self.pid, "eldenring.exe")]
 
     def enumerate_sessions(self) -> list:
@@ -100,15 +160,6 @@ class FakeDevice:
 
     def attach(self, _pid: int) -> FakeSession:
         return self.session
-
-
-def spin_until(predicate) -> bool:
-    """Yield the processor until `predicate` holds. Returns False if it never did."""
-    for _ in range(SPIN_LIMIT):
-        if predicate():
-            return True
-        os.sched_yield()
-    return False
 
 
 # How long a single fake watch may take before the harness calls it hung.
@@ -134,7 +185,7 @@ def drive(session: FakeSession, messages: int, ending: str, failures: list) -> N
     # `session.handlers["detached"]` is registered after the script's message handler, so waiting
     # for it means both exist. Racing the watcher instead of waiting on it is how this kind of
     # harness ends up flaky and then ignored.
-    if not spin_until(lambda: "detached" in session.handlers):
+    if not session.milestones.wait("detached"):
         failures.append("the watcher never registered a detach handler")
         end_watch(session)
         return
@@ -148,7 +199,10 @@ def drive(session: FakeSession, messages: int, ending: str, failures: list) -> N
 
     # Both signal endings need the watcher's own handler installed first, or the default action
     # kills this process and the test reports nothing at all.
-    if not spin_until(lambda: signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, None)):
+    if not session.milestones.wait("sigterm-handler") or signal.getsignal(signal.SIGTERM) in (
+        signal.SIG_DFL,
+        None,
+    ):
         failures.append("the watcher never installed its terminate handler")
         end_watch(session)
         return
@@ -177,7 +231,9 @@ def one_watch(
     os.environ["ER_FRIDA_EVIDENCE_LOG"] = str(log)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
-    session = FakeSession()
+    milestones = Milestones()
+    session = FakeSession(milestones)
+    watch.signal = SignalSpy(milestones)
     # The stub mirrors `watch.device`'s real signature rather than taking nothing. It took nothing
     # until the watcher learned to connect to a chosen endpoint, and the mismatch surfaced as
     # `TypeError: takes 0 positional arguments but 1 was given` from inside `run` -- a failure in
@@ -205,6 +261,8 @@ def one_watch(
         code = watch.run(agent, tmp / "hits.jsonl", crates=crates)
     finally:
         finished.set()
+        milestones.mark(Milestones.FINISHED)
+        watch.signal = signal
     driver.join(10)
 
     rows = []
