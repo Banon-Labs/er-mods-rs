@@ -72,10 +72,10 @@ class Milestones:
     The driver used to poll for them with a fixed number of `os.sched_yield()` calls. That count is
     a wall-clock bound in disguise: a yield returns at once whenever the watcher's thread is not
     holding the GIL, and `watch.run` spends its setup blocked (the `worker.join` in
-    `er_frida._bounded`, the inotify setup), so 200 000 yields lasted about 0.15 s here. On CI run
-    48916847692 (PR #757) the watcher took 0.34 s from "connected" to "attached", the driver ran out
-    of yields first, gave up with 0 messages sent, and the 20 s watchdog ended the watch -- three
-    failures for code nothing in that PR touched. An event wait has no such bound: the driver
+    `er_frida._bounded`, the inotify setup), so 200 000 yields lasted about 0.15 s here. On one CI run
+    the watcher took 0.34 s from "connected" to "attached", the driver ran out of yields first, gave
+    up with 0 messages sent, and the 20 s watchdog ended the watch -- three failures for code that
+    change never touched. An event wait has no such bound: the driver
     sleeps until the watcher reaches the point, or until `run` has returned without reaching it.
     """
 
