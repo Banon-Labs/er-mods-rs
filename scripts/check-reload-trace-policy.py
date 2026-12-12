@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -42,6 +41,7 @@ except ImportError as missing:  # a shared reader that cannot load must stop the
         "import rather than restoring a local copy."
     ) from missing
 import policy_fact_gate as pfg  # noqa: E402  (selftest scaffolding shared with the env/marker gates)
+import starved_or_hung  # noqa: E402
 
 ENV_GATE_SNIPPETS = ("std::env::var", "ER_QUICKLOAD_")
 INPUT_API_SNIPPETS = (
@@ -151,7 +151,8 @@ def build_input() -> dict[str, object]:
 def opa_eval(facts: dict[str, object]) -> tuple[bool, list[str]]:
     if not POLICY_PATH.exists():
         return False, [f"missing policy: {POLICY_PATH.relative_to(REPO_ROOT)}"]
-    proc = subprocess.run(
+    # One window of scripts/starved_or_hung.py: opa starved under the suite's SCHED_IDLE gets more.
+    proc = starved_or_hung.run(
         [
             "opa",
             "eval",
@@ -163,9 +164,7 @@ def opa_eval(facts: dict[str, object]) -> tuple[bool, list[str]]:
         ],
         input=json.dumps(facts),
         text=True,
-        capture_output=True,
-        timeout=OPA_TIMEOUT_SECONDS,
-        check=False,
+        window=OPA_TIMEOUT_SECONDS,
     )
     if proc.returncode != 0:
         return False, [proc.stderr.strip() or proc.stdout.strip() or "opa eval failed"]

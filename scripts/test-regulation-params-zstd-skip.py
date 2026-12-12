@@ -18,10 +18,12 @@ blinding has to be installed before the module is first imported.
 Run: python3 scripts/test-regulation-params-zstd-skip.py
 """
 import os
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import starved_or_hung  # noqa: E402  (a starved child gets more time; a hung one is still raised)
+
 TARGET = os.path.join(HERE, "regulation-params.py")
 
 # Installed before the import under test. Blocking at the finder is what an older
@@ -50,12 +52,9 @@ spec.loader.exec_module(RP)
 
 def run(body, label):
     """Run a snippet in a fresh interpreter; return (rc, stdout+stderr)."""
-    proc = subprocess.run(
-        [sys.executable, "-c", body],
-        capture_output=True,
-        text=True,
-        timeout=25,
-    )
+    # Judged rather than cut at 25 s of wall clock: at load 50 under the stage's SCHED_IDLE an
+    # import outran a plain `timeout=25` while still running (pre-push of 7a12a94c).
+    proc = starved_or_hung.run([sys.executable, "-c", body], text=True)
     return proc.returncode, (proc.stdout + proc.stderr).strip(), label
 
 

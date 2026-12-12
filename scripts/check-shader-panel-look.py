@@ -126,6 +126,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 # The inotify watch, shared with the launchers.
 import er_run_lib  # noqa: E402
+import starved_or_hung  # noqa: E402
 
 PROBE_CHECKER = SCRIPTS / "check-shader-editor-probe.py"
 CAPTURE_SCRIPT = SCRIPTS / "capture-er-window.py"
@@ -685,11 +686,11 @@ def _decode(path: pathlib.Path) -> Picture:
             "(`uv run --with pillow python3 scripts/check-shader-panel-look.py ...` provides one)"
         )
     try:
-        result = subprocess.run(
+        # Windows of scripts/starved_or_hung.py: a decode starved under the check suite's
+        # SCHED_IDLE gets more; hung or spinning it raises (a TimeoutExpired).
+        result = starved_or_hung.run(
             [magick, str(path), "-depth", "8", "ppm:-"],
-            capture_output=True,
-            timeout=MAGICK_TIMEOUT_SECONDS,
-            check=False,
+            window=MAGICK_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
         raise PictureError(f"reading {path.name} timed out") from None
@@ -2376,12 +2377,7 @@ def render_selftest() -> list[tuple[str, bool]] | None:
             command = [magick, str(source), "-resize", resize]
             if how == "magick":
                 command += ["-quality", quality]
-            result = subprocess.run(
-                [*command, str(out)],
-                capture_output=True,
-                timeout=MAGICK_TIMEOUT_SECONDS,
-                check=False,
-            )
+            result = starved_or_hung.run([*command, str(out)], window=MAGICK_TIMEOUT_SECONDS)
             return load_picture(out) if result.returncode == 0 else None
         shrink = min(fit_size[0] / image.width, fit_size[1] / image.height, 1.0)
         small = image.resize(

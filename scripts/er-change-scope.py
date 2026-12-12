@@ -76,6 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import er_sibling  # noqa: E402
+import starved_or_hung  # noqa: E402
 from repo_source_scan import rust_source_files  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -224,11 +225,12 @@ def prose_only_paths(paths: list[str], base: str, head: str | None, scanner) -> 
 
 
 def _blob(spec: str) -> str:
-    out = subprocess.run(
+    # Windows of scripts/starved_or_hung.py: git starved under the pre-push suite's SCHED_IDLE gets
+    # more; hung or spinning it raises, as the plain timeout did.
+    out = starved_or_hung.run(
         ["git", "-C", str(REPO_ROOT), "show", spec],
-        capture_output=True,
         text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if out.returncode != 0:
         raise ScopeError(f"cannot read {spec}")
@@ -236,10 +238,9 @@ def _blob(spec: str) -> str:
 
 
 def _commit_exists(sha: str) -> bool:
-    out = subprocess.run(
+    out = starved_or_hung.run(
         ["git", "-C", str(REPO_ROOT), "cat-file", "-e", f"{sha}^{{commit}}"],
-        capture_output=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     return out.returncode == 0
 

@@ -24,9 +24,12 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import struct
-import subprocess
 import sys
 import tempfile
+
+# me3-dll-list.py runs under windows of scripts/starved_or_hung.py, not one wall-clock cut: starved
+# under the suite's SCHED_IDLE it gets more; hung or spinning it raises.
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 RELEASE_DIR = REPO_ROOT / "target" / "x86_64-pc-windows-msvc" / "release"
@@ -45,12 +48,10 @@ def find_sample_dll() -> pathlib.Path | None:
     if not RELEASE_DIR.is_dir():
         return None
     shipped = set(
-        subprocess.run(
+        starved_or_hung.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "me3-dll-list.py"), "--artifacts"],
             check=True,
-            capture_output=True,
             text=True,
-            timeout=30,
         ).stdout.split()
     )
     candidates = sorted(
@@ -131,12 +132,10 @@ def main() -> int:
     failures: list[str] = []
 
     # --- me3-dll-list.py stays in sync with the link gate -------------------
-    pairs = subprocess.run(
+    pairs = starved_or_hung.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "me3-dll-list.py"), "--pairs"],
         check=True,
-        capture_output=True,
         text=True,
-        timeout=30,
     ).stdout.split()
     if len(pairs) < 10:
         failures.append(f"me3-dll-list parsed only {len(pairs)} cdylibs; expected the full shipped set")

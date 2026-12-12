@@ -244,8 +244,7 @@ def build_other_repo_fixture() -> None:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
     def git(*args: str, check: bool = True) -> None:
-        subprocess.run(["git", *args], env=env, capture_output=True, text=True, check=check,
-                       timeout=10)
+        starved_or_hung.run(["git", *args], env=env, text=True, check=check, window=10)
 
     def stop_mid_rebase(wt: Path, *rebase_args: str) -> None:
         """Commit a change on `wt`'s branch, commit a conflicting one on a new upstream, and rebase
@@ -254,8 +253,8 @@ def build_other_repo_fixture() -> None:
         (wt / "f").write_text("ours\n", encoding="utf-8")
         git("-C", w, "add", "f")
         git("-C", w, *_FIXTURE_IDENTITY, "commit", "-q", "--no-verify", "-m", "ours")
-        branch = subprocess.run(["git", "-C", w, "branch", "--show-current"], env=env,
-                                capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+        branch = starved_or_hung.run(["git", "-C", w, "branch", "--show-current"], env=env,
+                                     text=True, check=True, window=10).stdout.strip()
         upstream = f"upstream-of-{branch.replace('/', '-')}"
         git("-C", w, "checkout", "-q", "-b", upstream, "HEAD~1")
         (wt / "f").write_text("upstream\n", encoding="utf-8")
@@ -264,9 +263,9 @@ def build_other_repo_fixture() -> None:
         git("-C", w, "checkout", "-q", branch)
         git("-C", w, *_FIXTURE_IDENTITY, "rebase", *rebase_args, upstream, check=False)
         state = "rebase-apply" if "--apply" in rebase_args else "rebase-merge"
-        gitdir = subprocess.run(["git", "-C", w, "rev-parse", "--path-format=absolute",
-                                 "--git-path", state], env=env, capture_output=True, text=True,
-                                check=True, timeout=10).stdout.strip()
+        gitdir = starved_or_hung.run(["git", "-C", w, "rev-parse", "--path-format=absolute",
+                                      "--git-path", state], env=env, text=True,
+                                     check=True, window=10).stdout.strip()
         if not Path(gitdir, "head-name").is_file():
             raise AssertionError(f"fixture {wt} did not stop mid-rebase ({gitdir} has no head-name)")
 
@@ -420,7 +419,7 @@ def _make_conflict_fixture(root: Path) -> tuple[Path, Path]:
     conflicted.parent.mkdir(parents=True)
 
     def git(*argv: str, check: bool = True) -> None:
-        subprocess.run(
+        starved_or_hung.run(
             [
                 "git",
                 "-c", "user.name=policy-regression",
@@ -431,9 +430,8 @@ def _make_conflict_fixture(root: Path) -> tuple[Path, Path]:
                 "-C", str(repo),
                 *argv,
             ],
-            capture_output=True,
             check=check,
-            timeout=10,
+            window=10,
         )
 
     git("init", "-q")
@@ -708,14 +706,12 @@ def _signal_event(command: str) -> str:
 
 
 def _run_signal(script: str, command: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    return starved_or_hung.run(
         ["bash", str(REPO_ROOT / script)],
         cwd=REPO_ROOT,
         input=_signal_event(command),
         text=True,
-        capture_output=True,
-        check=False,
-        timeout=SIGNAL_TIMEOUT_SECONDS,
+        window=SIGNAL_TIMEOUT_SECONDS,
     )
 
 
@@ -762,14 +758,13 @@ def _long_crate_diff_repo(root: Path) -> Path:
     repo.mkdir()
 
     def git(*args: str, stdin: str | None = None) -> str:
-        return subprocess.run(
+        return starved_or_hung.run(
             ["git", *args],
             cwd=repo,
             input=stdin,
             text=True,
-            capture_output=True,
             check=True,
-            timeout=SIGNAL_TIMEOUT_SECONDS,
+            window=SIGNAL_TIMEOUT_SECONDS,
         ).stdout.strip()
 
     git("init", "-q", "-b", "base", ".")
@@ -799,14 +794,12 @@ def _run_signal_with(
     if ignore_sigpipe:
         # `exec` keeps an ignored disposition, and bash cannot un-ignore a signal it starts with.
         argv = ["bash", "-c", "trap '' PIPE; exec bash \"$0\"", str(REPO_ROOT / script)]
-    return subprocess.run(
+    return starved_or_hung.run(
         argv,
         cwd=cwd,
         input=event,
         text=True,
-        capture_output=True,
-        check=False,
-        timeout=SIGNAL_TIMEOUT_SECONDS,
+        window=SIGNAL_TIMEOUT_SECONDS,
         env=env,
     )
 
@@ -875,14 +868,12 @@ def run_host_platform_signal_checks() -> None:
     the answer through the override, so they cannot see what the script does unpinned; this does.
     """
     env = {k: v for k, v in os.environ.items() if k != "CUPCAKE_HOST_PLATFORM_OVERRIDE"}
-    result = subprocess.run(
+    result = starved_or_hung.run(
         [str(REPO_ROOT / HOST_PLATFORM_SIGNAL)],
         cwd=REPO_ROOT,
         input=_signal_event("true"),
         text=True,
-        capture_output=True,
-        check=False,
-        timeout=SIGNAL_TIMEOUT_SECONDS,
+        window=SIGNAL_TIMEOUT_SECONDS,
         env=env,
     )
     answer = result.stdout.strip()
@@ -900,13 +891,11 @@ def run_host_platform_signal_checks() -> None:
                 "pgrep guard stands down on the one kind of host it exists for."
             )
     for pinned in ("wsl", "native"):
-        pinned_result = subprocess.run(
+        pinned_result = starved_or_hung.run(
             [str(REPO_ROOT / HOST_PLATFORM_SIGNAL)],
             cwd=REPO_ROOT,
             text=True,
-            capture_output=True,
-            check=False,
-            timeout=SIGNAL_TIMEOUT_SECONDS,
+            window=SIGNAL_TIMEOUT_SECONDS,
             env={**env, "CUPCAKE_HOST_PLATFORM_OVERRIDE": pinned},
         )
         if pinned_result.stdout.strip() != pinned:
@@ -931,10 +920,10 @@ def run_worktree_branches_signal_checks() -> None:
            if k != "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE" and not k.startswith("GIT_")}
 
     def signal(command: str, extra: dict[str, str] | None = None) -> str:
-        result = subprocess.run(
+        result = starved_or_hung.run(
             ["bash", str(REPO_ROOT / WORKTREE_BRANCHES_SIGNAL)], cwd=REPO_ROOT,
-            input=_signal_event(command), text=True, capture_output=True, check=False,
-            timeout=SIGNAL_TIMEOUT_SECONDS, env={**env, **(extra or {})},
+            input=_signal_event(command), text=True,
+            window=SIGNAL_TIMEOUT_SECONDS, env={**env, **(extra or {})},
         )
         if result.returncode != 0:
             raise AssertionError(
@@ -1019,9 +1008,9 @@ def run_current_branch_signal_checks() -> None:
            if k != "CUPCAKE_CURRENT_BRANCH_OVERRIDE" and not k.startswith("GIT_")}
 
     def signal(cwd: Path, extra: dict[str, str] | None = None) -> str:
-        result = subprocess.run(
+        result = starved_or_hung.run(
             ["bash", str(REPO_ROOT / CURRENT_BRANCH_SIGNAL)], cwd=cwd, input=_signal_event("git commit -m x"),
-            text=True, capture_output=True, check=False, timeout=SIGNAL_TIMEOUT_SECONDS,
+            text=True, window=SIGNAL_TIMEOUT_SECONDS,
             env={**env, **(extra or {})},
         )
         if result.returncode != 0:
@@ -1130,9 +1119,8 @@ def run_rulebook_signal_path_checks() -> None:
                    "CLAUDE_PROJECT_DIR": project_dir}
             for name, command in entries.items():
                 want = str(REPO_ROOT / ".cupcake" / "signals" / f"{name}.sh")
-                got = subprocess.run(
-                    ["sh", "-c", command], cwd=REPO_ROOT, env=env, input="", text=True,
-                    capture_output=True, timeout=10, check=False,
+                got = starved_or_hung.run(
+                    ["sh", "-c", command], cwd=REPO_ROOT, env=env, input="", text=True, window=10,
                 ).stdout
                 if got != want:
                     raise AssertionError(
@@ -1147,13 +1135,11 @@ def run_orphaned_rego_suites() -> None:
         print("skip: orphaned rego suites (no opa on PATH)")
         return
     for suite in ORPHANED_REGO_SUITES:
-        result = subprocess.run(
+        result = starved_or_hung.run(
             ["opa", "test", *(str(REPO_ROOT / part) for part in suite)],
             cwd=REPO_ROOT,
             text=True,
-            capture_output=True,
-            check=False,
-            timeout=OPA_TEST_TIMEOUT_SECONDS,
+            window=OPA_TEST_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
             raise AssertionError(
@@ -4314,9 +4300,8 @@ def selftest() -> int:
             d = root / tag
             d.mkdir()
             (d / "p.rego").write_text(content, encoding="utf-8")
-            subprocess.run(["bash", str(OPA_BUILD_CACHE_SHIM), "build", "-t", "wasm", "-e", "x", str(d),
-                            "-o", str(d / "bundle.tar.gz")], env=env, check=True, capture_output=True,
-                           timeout=10)
+            starved_or_hung.run(["bash", str(OPA_BUILD_CACHE_SHIM), "build", "-t", "wasm", "-e", "x", str(d),
+                                 "-o", str(d / "bundle.tar.gz")], env=env, check=True, window=10)
             return (d / "bundle.tar.gz").read_text(encoding="utf-8")
 
         def compiles() -> int:
@@ -4328,8 +4313,8 @@ def selftest() -> int:
         expect("same tree elsewhere reuses", compiles(), 1)
         expect("changed tree output", build("c", "package two\n"), "package two\n")
         expect("changed tree compiles", compiles(), 2)
-        passthrough = subprocess.run(["bash", str(OPA_BUILD_CACHE_SHIM), "version"], env=env,
-                                     capture_output=True, text=True, timeout=10)
+        passthrough = starved_or_hung.run(["bash", str(OPA_BUILD_CACHE_SHIM), "version"], env=env,
+                                          text=True, window=10)
         expect("non-build passes through", passthrough.stdout.strip(), "passthrough")
         expect("events", (cache / "events").read_text(encoding="utf-8").split(), ["miss", "hit", "miss"])
     expect("argv without opa", "--opa-path" in cupcake_eval_argv(None), False)

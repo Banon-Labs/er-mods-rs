@@ -222,10 +222,14 @@ print("never")
 
 def selftest() -> int:
     import shutil
-    import subprocess
     import tempfile
     import time
     import json
+
+    # The fixture signals run under windows of scripts/starved_or_hung.py: starved under the check
+    # suite's SCHED_IDLE they get more; hung or spinning they raise.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import starved_or_hung
 
     failures: list[str] = []
 
@@ -274,9 +278,9 @@ def selftest() -> int:
         event = json.dumps({"hook_event_name": "Stop", "transcript_path": str(transcript)}) + "\n\n"
 
         def signal(name: str, stdin: str = event, env: dict | None = None) -> tuple[int, str]:
-            proc = subprocess.run(["bash", str(root / ".cupcake" / "signals" / f"{name}.sh")],
-                                  input=stdin, text=True, capture_output=True, timeout=20,
-                                  env={**os.environ, "CUPCAKE_SIGNAL_REPO_ROOT": "/stale", **(env or {})})
+            proc = starved_or_hung.run(["bash", str(root / ".cupcake" / "signals" / f"{name}.sh")],
+                                       input=stdin, text=True, window=20,
+                                       env={**os.environ, "CUPCAKE_SIGNAL_REPO_ROOT": "/stale", **(env or {})})
             return proc.returncode, proc.stdout
 
         case("function mode reads the closing turn, with the root set from the runner's own path",

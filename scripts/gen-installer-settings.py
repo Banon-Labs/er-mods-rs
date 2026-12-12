@@ -48,6 +48,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_TOML = REPO_ROOT / "scripts" / "me3-dll-catalog.toml"
 COMPUTED_TEXT = REPO_ROOT / "tools" / "er-installer" / "config-defaults.txt"
@@ -269,13 +272,13 @@ def collect(
             f"`{' '.join(build)}` exited {build_code} (its output is above); {unchanged}"
         )
     try:
-        run = subprocess.run(
+        # Windows of scripts/starved_or_hung.py: the collector starved under the check suite's
+        # SCHED_IDLE gets more; hung or spinning it raises (a TimeoutExpired, caught below).
+        run = starved_or_hung.run(
             binary,
             cwd=REPO_ROOT,
-            capture_output=True,
             text=True,
-            timeout=COLLECTOR_RUN_TIMEOUT_S,
-            check=False,
+            window=COLLECTOR_RUN_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired as error:
         raise Failure(f"{COLLECTOR} ran past {COLLECTOR_RUN_TIMEOUT_S} s; {unchanged}") from error
@@ -600,13 +603,11 @@ def rustfmt(text: str) -> str:
     arrays are what provoke it: rustfmt leaves a long string literal alone because it cannot break
     one, but it will wrap a long `&["...", "..."]` across lines.
     """
-    run = subprocess.run(
+    run = starved_or_hung.run(
         ["rustfmt", "--edition", "2024", "--emit", "stdout"],
         input=text,
-        capture_output=True,
         text=True,
-        timeout=25,
-        check=False,
+        window=25,
     )
     if run.returncode != 0:
         raise Failure(f"rustfmt refused the generated module:\n{run.stderr}")

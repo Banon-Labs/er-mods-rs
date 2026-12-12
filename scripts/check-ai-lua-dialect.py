@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO = Path(__file__).resolve().parent.parent
 LUA_ROOT = REPO / "scripts/frida/ai-lua"
@@ -100,9 +102,8 @@ def dialect_violations(src: str) -> list[tuple[int, int, str]]:
 
 
 def luac_errors(path: Path) -> str | None:
-    proc = subprocess.run(
-        [LUAC, "-p", str(path)], capture_output=True, text=True, timeout=25
-    )
+    # Windows of scripts/starved_or_hung.py: luac starved under the suite's SCHED_IDLE gets more.
+    proc = starved_or_hung.run([LUAC, "-p", str(path)], text=True)
     return None if proc.returncode == 0 else (proc.stderr or proc.stdout).strip()
 
 

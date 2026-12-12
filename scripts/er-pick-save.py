@@ -55,7 +55,6 @@ import json
 import os
 import random
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -774,12 +773,16 @@ def selftest() -> int:
                     resolve_root(str(gate_root)) == gate_root,
                     "a readable --root is used as given",
                 )
-                run = subprocess.run(
+                # Windows of scripts/starved_or_hung.py: starved under the check suite's
+                # SCHED_IDLE the child gets more; hung or spinning it raises.
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import starved_or_hung
+
+                run = starved_or_hung.run(
                     [sys.executable, str(Path(__file__).resolve()), "--json", "--slot", "0",
                      "--root", str(absent_root)],
-                    capture_output=True,
                     text=True,
-                    timeout=20,
+                    window=20,
                 )
                 check(
                     run.returncode == EXIT_ERROR

@@ -56,6 +56,7 @@ from typing import Callable
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import starved_or_hung  # noqa: E402 -- beside this script in scripts/
 import er_run_lib  # noqa: E402 -- RUN_STATE_ROOT and `process_alive`, the launcher's own
 
 STATE_REL = Path(".cupcake") / "state" / "push-authorizations.jsonl"
@@ -82,8 +83,9 @@ def state_files(cwd: str) -> list[Path]:
     for args in (["rev-parse", "--show-toplevel"],
                  ["rev-parse", "--path-format=absolute", "--git-common-dir"]):
         try:
-            proc = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True,
-                                  timeout=5)
+            # Windows of scripts/starved_or_hung.py: starved under the pre-push suite's SCHED_IDLE
+            # git gets more; hung or spinning it raises (a SubprocessError, caught below).
+            proc = starved_or_hung.run(["git", "-C", cwd, *args], text=True, window=5)
         except (OSError, subprocess.SubprocessError):
             continue
         if proc.returncode != 0 or not proc.stdout.strip():
@@ -177,8 +179,8 @@ def refund(paths: list[Path], pairs: list[tuple[str, str]], reason: str, now: fl
 def game_up_real() -> bool:
     """`er-teardown.py --status` says a game is up -- the detector check.sh refuses on."""
     try:
-        proc = subprocess.run([sys.executable, str(SCRIPTS / "er-teardown.py"), "--status"],
-                              capture_output=True, text=True, timeout=30)
+        proc = starved_or_hung.run([sys.executable, str(SCRIPTS / "er-teardown.py"), "--status"],
+                                   text=True, window=30)
     except (OSError, subprocess.SubprocessError):
         return False
     return "game health: pid=" in proc.stdout
@@ -204,8 +206,8 @@ def agent_run_up_real(root: Path | None = None) -> str | None:
 
 def teardown_real(reason: str) -> int:
     try:
-        return subprocess.run([sys.executable, str(SCRIPTS / "er-teardown.py"),
-                               f"--reason={reason}"], timeout=30).returncode
+        return starved_or_hung.run([sys.executable, str(SCRIPTS / "er-teardown.py"),
+                                    f"--reason={reason}"], capture_output=False, window=30).returncode
     except (OSError, subprocess.SubprocessError):
         return 1
 

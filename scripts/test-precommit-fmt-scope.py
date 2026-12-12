@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# git and the hook run under windows of scripts/starved_or_hung.py, not one wall-clock cut: starved
+# under the suite's SCHED_IDLE they get more; hung or spinning they raise.
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO = Path(__file__).resolve().parent.parent
 HOOK = REPO / "scripts" / "hooks" / "pre-commit"
@@ -52,7 +55,7 @@ def clean_env(root: Path) -> dict[str, str]:
 
 
 def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=25, env=clean_env(root))
+    starved_or_hung.run(["git", *args], cwd=root, check=True, env=clean_env(root))
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -82,12 +85,10 @@ def make_repo(base: Path) -> Path:
 
 
 def run_hook(root: Path) -> tuple[int, str]:
-    proc = subprocess.run(
+    proc = starved_or_hung.run(
         ["bash", str(root / "scripts" / "hooks" / "pre-commit")],
         cwd=root,
-        capture_output=True,
         text=True,
-        timeout=25,
         env=clean_env(root),
     )
     return proc.returncode, proc.stdout + proc.stderr

@@ -6,9 +6,10 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
+
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STAGE_SCRIPT = REPO_ROOT / "scripts" / "stage-autoload-release.sh"
@@ -118,14 +119,13 @@ def main() -> int:
 
         env = os.environ.copy()
         env["ER_QUICKLOAD_DLL"] = str(er_dll)
-        result = subprocess.run(
+        # Judged rather than cut at a wall-clock bound (scripts/starved_or_hung.py): starved under
+        # the suite's SCHED_IDLE it gets more windows; hung or spinning it raises.
+        result = starved_or_hung.run(
             [str(STAGE_SCRIPT), "--no-build", "--output", str(out)],
             cwd=REPO_ROOT,
             env=env,
             text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
         )
         if result.returncode != 0:
             raise SystemExit(

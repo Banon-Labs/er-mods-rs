@@ -51,6 +51,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
+
 REPO = Path(__file__).resolve().parents[1]
 CHECK_SH = REPO / "scripts" / "check.sh"
 LEDGER = REPO / "docs" / "ci-gate-portability.tsv"
@@ -178,27 +181,18 @@ DEP_PROBES = {
 }
 
 
+# The probes run under windows of scripts/starved_or_hung.py: a git starved under the suite's
+# SCHED_IDLE gets more; a hung or spinning one raises.
 def _git_ok(root: Path, argv: list[str]) -> bool:
-    return (
-        subprocess.run(
-            argv,
-            cwd=root,
-            capture_output=True,
-            check=False,
-            timeout=REF_PROBE_TIMEOUT_SECONDS,
-        ).returncode
-        == 0
-    )
+    return starved_or_hung.run(argv, cwd=root, window=REF_PROBE_TIMEOUT_SECONDS).returncode == 0
 
 
 def _git_ref(root: Path, ref: str) -> bool:
     return (
-        subprocess.run(
+        starved_or_hung.run(
             ["git", "show-ref", "--verify", "--quiet", ref],
             cwd=root,
-            capture_output=True,
-            check=False,
-            timeout=REF_PROBE_TIMEOUT_SECONDS,
+            window=REF_PROBE_TIMEOUT_SECONDS,
         ).returncode
         == 0
     )

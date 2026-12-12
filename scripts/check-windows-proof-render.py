@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from repo_source_scan import iter_rust_sources  # noqa: E402
+import starved_or_hung  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "crates" / "er-quickload" / "src"
@@ -194,14 +195,13 @@ def imported_dlls(dll: Path) -> set[str]:
     tool = objdump_tool()
     if tool is None:
         raise RuntimeError("missing objdump tool for PE import audit")
-    result = subprocess.run(
+    # Windows of scripts/starved_or_hung.py: objdump starved under the suite's SCHED_IDLE gets more.
+    result = starved_or_hung.run(
         [tool, "-p", str(dll)],
         cwd=REPO_ROOT,
         check=True,
         text=True,
-        stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=30,
     )
     return parse_imported_dlls(result.stdout)
 

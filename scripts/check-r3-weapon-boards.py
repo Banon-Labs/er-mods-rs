@@ -32,10 +32,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO = Path(__file__).resolve().parents[1]
 SCOPE = "r3-weapon-boards"
@@ -47,8 +49,10 @@ GIT_SECONDS = 20
 
 
 def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True,
-                          timeout=GIT_SECONDS).stdout
+    # Windows of scripts/starved_or_hung.py: git starved under the suite's SCHED_IDLE gets more;
+    # hung or spinning it raises.
+    return starved_or_hung.run(["git", "-C", str(cwd), *args], text=True, check=True,
+                               window=GIT_SECONDS).stdout
 
 
 def _lines(text: str) -> set[str]:

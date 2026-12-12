@@ -26,7 +26,6 @@ import importlib.util
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import uuid as uuid_mod
@@ -35,6 +34,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import cupcake_eval_harness as harness  # noqa: E402  (the engine argv)
+import starved_or_hung  # noqa: E402  (a starved git gets more windows; a hung one is still raised)
 READER = REPO_ROOT / "scripts" / "cupcake_commit_authorization.py"
 SHARED = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
 GLOBALS = REPO_ROOT / "scripts" / "cupcake_git_globals.py"  # `SHARED` imports it
@@ -68,8 +68,9 @@ def clean_env() -> dict[str, str]:
 
 
 def sh(args: list[str], cwd: Path) -> str:
-    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True,
-                          timeout=10).stdout.strip()
+    # Windows of scripts/starved_or_hung.py rather than a 10 s wall-clock cut: a git starved under
+    # the suite's SCHED_IDLE gets more; a hung or spinning one raises NoAnswer.
+    return starved_or_hung.run(args, cwd=cwd, check=True, text=True, window=10).stdout.strip()
 
 
 # --- entry shapes the push tests' Chain does not build, each as measured in session e75d8996 ---
@@ -430,8 +431,7 @@ def head_moved_without_a_commit(sb: Sandbox) -> None:
     sh(["git", "commit", "-q", "-am", "upstream"], repo)
     patch.write_text(sh(["git", "diff", "main", "pr/x"], repo) + "\n", encoding="utf-8")
     sh(["git", "checkout", "-q", "pr/x"], repo)
-    rebase = subprocess.run(["git", "rebase", "main"], cwd=repo, capture_output=True, text=True,
-                            timeout=10)
+    rebase = starved_or_hung.run(["git", "rebase", "main"], cwd=repo, text=True, window=10)
     check("fixture: the rebase stops on a conflict with HEAD detached",
           rebase.returncode != 0 and (repo / ".git" / "rebase-merge").is_dir()
           and sh(["git", "branch", "--show-current"], repo) == "", rebase.stderr)

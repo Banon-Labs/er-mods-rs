@@ -239,8 +239,12 @@ def never_tracked(paths: list[str]) -> list[str]:
 
 
 def git(*argv: str) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(["git", "-C", str(REPO), *argv], capture_output=True,
-                          timeout=GIT_TIMEOUT_SECONDS, check=False)
+    # Windows of scripts/starved_or_hung.py: git starved under the check suite's SCHED_IDLE gets
+    # more; hung or spinning it raises.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import starved_or_hung
+
+    return starved_or_hung.run(["git", "-C", str(REPO), *argv], window=GIT_TIMEOUT_SECONDS)
 
 
 def tracked_paths() -> list[str]:

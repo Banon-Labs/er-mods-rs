@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import subprocess
 import tempfile
 import time
@@ -62,7 +63,8 @@ def tasks_dir(tmp: Path) -> Path:
 
 def run(tmp: Path, transcript: str, stdin: str | None = None, live: tuple[str, ...] = (),
         scripts: dict[str, str] | None = None) -> tuple[str, float]:
-    """The signal's stdout for a UserPromptSubmit event naming `transcript`, and its wall time, with
+    """The signal's stdout for a UserPromptSubmit event naming `transcript`, and the CPU seconds its
+    process tree spent (user and system, from RUSAGE_CHILDREN), with
     `live` task ids running as real processes meanwhile, each a `bash -c` of its entry in `scripts`
     (default `sleep 30 & wait`) with stdout and stderr on its output file."""
     tasks = tasks_dir(tmp)
@@ -81,10 +83,12 @@ def run(tmp: Path, transcript: str, stdin: str | None = None, live: tuple[str, .
         event = stdin if stdin is not None else json.dumps({
             "session_id": Path(transcript).stem, "transcript_path": transcript,
             "hook_event_name": "UserPromptSubmit", "prompt": "next"})
-        started = time.monotonic()
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
         proc = subprocess.run(["bash", str(SIGNAL)], input=event, capture_output=True, text=True, timeout=25,
                               env={**os.environ, "CLAUDE_PID": str(os.getpid())})
-        return proc.stdout.strip(), time.monotonic() - started
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+        return proc.stdout.strip(), cpu
     finally:
         for p in procs:
             p.kill()
@@ -171,10 +175,13 @@ def main() -> int:
             fh.write(bash_launch("tb", "bbig1", "The run in the middle"))
             for _ in range(6000):
                 fh.write(filler)
+        # The bound is CPU time, not wall time: the policy stage runs under SCHED_IDLE, and at load
+        # 60 the same read took 3.26 s of wall clock with its answer right (pre-push of a7f5eba1).
+        # The live shells are killed and reaped only after `run` returns, so their CPU is not counted.
         out, took = run(tmp, str(big), live=("bbig1",))
-        expect("large-transcript-in-time", f"{took:.2f}s {out}",
+        expect("large-transcript-in-time", f"{took:.2f}s CPU {out}",
                lambda o: "bbig1 (main session: The run in the middle" in o and took < 2.5,
-               f"a {big.stat().st_size >> 20} MB transcript must be reported in under 2.5 s")
+               f"a {big.stat().st_size >> 20} MB transcript must be reported in under 2.5 CPU-seconds")
     print(f"session_tasks signal tests passed ({CASES_RUN} cases)")
     return 0
 

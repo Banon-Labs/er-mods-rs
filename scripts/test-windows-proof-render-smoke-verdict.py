@@ -6,11 +6,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+import starved_or_hung  # sits beside this script in scripts/
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERDICT_PATH = REPO_ROOT / "scripts" / "windows-proof-render-smoke-verdict.py"
@@ -246,7 +247,9 @@ def test_require_handoff_alias_uses_world_stable_target() -> None:
             artifact = Path(tmp) / "artifact"
             launcher = Path(tmp) / "launch.sh"
             launcher.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-            subprocess.run(
+            # Windows of scripts/starved_or_hung.py: a dry run starved under the suite's
+            # SCHED_IDLE gets more; a hung or spinning one raises.
+            starved_or_hung.run(
                 ["bash", str(script), "--dry-run", flag],
                 check=True,
                 cwd=REPO_ROOT,
@@ -255,10 +258,7 @@ def test_require_handoff_alias_uses_world_stable_target() -> None:
                     "ARTIFACT_DIR": str(artifact),
                     "PRODUCT_LAUNCHER": str(launcher),
                 },
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
                 text=True,
-                timeout=30,
             )
             summary = json.loads((artifact / "dry-run-summary.json").read_text(encoding="utf-8"))
             assert summary["watch_target"] == "world-stable", flag

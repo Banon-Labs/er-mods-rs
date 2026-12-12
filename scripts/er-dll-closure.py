@@ -78,6 +78,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Re-exported: er-change-scope.py calls `shipped_pairs` on this module.
 from me3_dll_list import shipped_pairs  # noqa: E402
+import starved_or_hung  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES_DIR = REPO_ROOT / "crates"
@@ -97,12 +98,13 @@ class ClosureError(RuntimeError):
 
 
 def git(*args: str, cwd: Path = REPO_ROOT, check: bool = True) -> str:
-    proc = subprocess.run(
+    # Windows of scripts/starved_or_hung.py: git starved under the check suite's SCHED_IDLE gets
+    # more; hung, spinning or stalled on the network it raises, as the plain timeout did.
+    proc = starved_or_hung.run(
         ["git", *args],
         cwd=cwd,
         text=True,
-        capture_output=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if check and proc.returncode != 0:
         raise ClosureError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
@@ -164,12 +166,11 @@ def resolve_base(base_ref: str, fetch: bool) -> tuple[str, str]:
     if fetch and "/" in base_ref:
         remote, branch = base_ref.split("/", 1)
         git("fetch", remote, branch, check=False)
-    verify = subprocess.run(
+    verify = starved_or_hung.run(
         ["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
         cwd=REPO_ROOT,
         text=True,
-        capture_output=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if verify.returncode != 0:
         raise ClosureError(

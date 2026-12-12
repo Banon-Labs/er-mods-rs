@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signal_test_kit as kit  # noqa: E402  (path set above)
+import starved_or_hung  # noqa: E402  (a starved git gets more windows; a hung one is still raised)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_authorize_without_run_stamp.sh"
@@ -92,13 +92,12 @@ class Fixture:
         self.docs_sha = self.commit("a note only")
 
     def git(self, *args: str) -> str:
-        return subprocess.run(
+        return starved_or_hung.run(
             ["git", "-c", "core.hooksPath=/dev/null", *args],
             cwd=self.repo,
-            capture_output=True,
             text=True,
             check=True,
-            timeout=SIGNAL_TIMEOUT_SECONDS,
+            window=SIGNAL_TIMEOUT_SECONDS,
             env=clean_env(),
         ).stdout.strip()
 
@@ -149,9 +148,9 @@ def run_signal(events: list[dict], cwd: Path, env: dict[str, str], tmp: Path) ->
 
 
 def worktree_paths() -> set[str]:
-    listing = subprocess.run(
+    listing = starved_or_hung.run(
         ["git", "-C", str(REPO_ROOT), "worktree", "list", "--porcelain"],
-        capture_output=True, text=True, timeout=SIGNAL_TIMEOUT_SECONDS, env=clean_env(),
+        text=True, window=SIGNAL_TIMEOUT_SECONDS, env=clean_env(),
     ).stdout
     return {
         os.path.realpath(line[len("worktree "):])
@@ -161,9 +160,9 @@ def worktree_paths() -> set[str]:
 
 
 def repo_head() -> str:
-    return subprocess.run(
+    return starved_or_hung.run(
         ["git", "-C", str(REPO_ROOT), "rev-parse", "--short=10", "HEAD"],
-        capture_output=True, text=True, timeout=SIGNAL_TIMEOUT_SECONDS, check=True, env=clean_env(),
+        text=True, window=SIGNAL_TIMEOUT_SECONDS, check=True, env=clean_env(),
     ).stdout.strip()
 
 

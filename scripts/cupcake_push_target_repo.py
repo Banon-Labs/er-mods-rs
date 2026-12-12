@@ -371,44 +371,27 @@ def selftest() -> int:
 
     import tempfile
 
+    # The fixture's git runs under windows of scripts/starved_or_hung.py: starved under the check
+    # suite's SCHED_IDLE it gets more; hung or spinning it raises.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import starved_or_hung
+
+    def fixture_git(*argv: str) -> None:
+        starved_or_hung.run(["git", *argv], window=GIT_TIMEOUT_SECONDS)
+
     with tempfile.TemporaryDirectory() as scratch:
         main = Path(scratch) / "main"
         linked = Path(scratch) / "linked"
         stranger = Path(scratch) / "stranger"
         for path in (main, stranger):
             path.mkdir()
-            subprocess.run(
-                ["git", "init", "-q", str(path)],
-                check=False,
-                capture_output=True,
-                timeout=GIT_TIMEOUT_SECONDS,
-            )
+            fixture_git("init", "-q", str(path))
             for key, value in (("user.email", "selftest@example.invalid"), ("user.name", "selftest")):
-                subprocess.run(
-                    ["git", "-C", str(path), "config", key, value],
-                    check=False,
-                    capture_output=True,
-                    timeout=GIT_TIMEOUT_SECONDS,
-                )
+                fixture_git("-C", str(path), "config", key, value)
             (path / "file.txt").write_text("x\n", encoding="utf-8")
-            subprocess.run(
-                ["git", "-C", str(path), "add", "-A"],
-                check=False,
-                capture_output=True,
-                timeout=GIT_TIMEOUT_SECONDS,
-            )
-            subprocess.run(
-                ["git", "-C", str(path), "commit", "-qm", "first", "--no-verify"],
-                check=False,
-                capture_output=True,
-                timeout=GIT_TIMEOUT_SECONDS,
-            )
-        subprocess.run(
-            ["git", "-C", str(main), "worktree", "add", "-q", "-b", "side", str(linked)],
-            check=False,
-            capture_output=True,
-            timeout=GIT_TIMEOUT_SECONDS,
-        )
+            fixture_git("-C", str(path), "add", "-A")
+            fixture_git("-C", str(path), "commit", "-qm", "first", "--no-verify")
+        fixture_git("-C", str(main), "worktree", "add", "-q", "-b", "side", str(linked))
         check(
             "a sibling working tree of the same repository is measured there",
             resolve(f"cd {linked} && git push origin HEAD:side", str(main)),

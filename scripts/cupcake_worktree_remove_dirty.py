@@ -390,9 +390,12 @@ def build_fixture(root: Path) -> dict[str, Path]:
     target/ holding only a cargo build tree and check-suite scratch. Shared with
     scripts/test-cupcake-policies.py."""
     env = git_env()
+    # A fixture, never the hook's path: its git runs under windows of scripts/starved_or_hung.py,
+    # so one starved under the check suite's SCHED_IDLE gets more and a hung one still raises.
+    import starved_or_hung
 
     def git(*args: str) -> None:
-        subprocess.run(["git", *args], env=env, capture_output=True, text=True, check=True, timeout=10)
+        starved_or_hung.run(["git", *args], env=env, text=True, check=True, window=10)
 
     repo = root / "repo"
     git("init", "-q", "-b", "main", str(repo))

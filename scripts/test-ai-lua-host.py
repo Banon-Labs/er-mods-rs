@@ -16,10 +16,11 @@ it as skipped there, never as passed.
 from __future__ import annotations
 
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import starved_or_hung  # sits beside this script in scripts/
 
 TESTS_DIR = Path(__file__).resolve().parent / "frida" / "ai-lua" / "tests"
 TEST_TIMEOUT_SECONDS = 20
@@ -30,15 +31,11 @@ def run_tests(lua: str, tests: list[Path]) -> list[str]:
     failures = []
     for test in tests:
         try:
-            run = subprocess.run(
-                [lua, str(test)],
-                capture_output=True,
-                text=True,
-                timeout=TEST_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            failures.append(f"{test.name}: timed out after {TEST_TIMEOUT_SECONDS}s")
+            # One window of scripts/starved_or_hung.py: a test starved under the suite's SCHED_IDLE
+            # gets more; a hung or spinning one raises NoAnswer.
+            run = starved_or_hung.run([lua, str(test)], text=True, window=TEST_TIMEOUT_SECONDS)
+        except starved_or_hung.NoAnswer as exc:
+            failures.append(f"{test.name}: no answer ({exc})")
             continue
         if run.returncode != 0:
             # The first stderr line is lua's error message; the rest is its traceback.

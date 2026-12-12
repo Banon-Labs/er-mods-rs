@@ -699,6 +699,10 @@ def _notify(task: str, status: str = "completed", body: str = "") -> dict:
 
 
 def selftest() -> int:
+    # The selftest's children run under windows of scripts/starved_or_hung.py: starved under the
+    # check suite's SCHED_IDLE they get more; hung or spinning they raise.
+    import starved_or_hung
+
     failures = []
     count = [0]
 
@@ -759,7 +763,7 @@ def selftest() -> int:
     # Which pushes run this repo's pre-push.
     main_top = Path(_git_common_dir(REPO_ROOT)).parent
     with tempfile.TemporaryDirectory() as other:
-        subprocess.run(["git", "init", "-q", other], check=True, timeout=10)
+        starved_or_hung.run(["git", "init", "-q", other], check=True, window=10)
         q = shlex.quote(other)
         check("push: -C another repo runs its hook, not this suite",
               suite_name("git -C %s push origin main" % q), None)
@@ -906,9 +910,8 @@ def selftest() -> int:
     lines = FILTER_MUST_PASS + FILTER_MUST_DROP
     try:
         # Bytes, not text: text mode would turn the `\r` of the live stage line into a line break.
-        r = subprocess.run(["grep", "-E", "-n", "--", MONITOR_FILTER],
-                           input=("\n".join(lines) + "\n").encode(), capture_output=True,
-                           timeout=10)
+        r = starved_or_hung.run(["grep", "-E", "-n", "--", MONITOR_FILTER],
+                                input=("\n".join(lines) + "\n").encode(), window=10)
         by_grep = {int(row.split(b":", 1)[0]) - 1 for row in r.stdout.split(b"\n") if row}
         check("grep -E reads the filter (exit 0 or 1)", r.returncode in (0, 1), True)
         check("grep -E passes exactly the lines Python passes",

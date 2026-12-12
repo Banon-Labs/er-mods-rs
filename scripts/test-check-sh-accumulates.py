@@ -48,12 +48,13 @@ import fcntl
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+
+import starved_or_hung  # sits beside this script in scripts/
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -110,11 +111,12 @@ def run_fixture(
         path.chmod(0o755)
         fixture_env = dict(os.environ if env is None else env)
         fixture_env["XDG_RUNTIME_DIR"] = lock_dir if lock_dir is not None else td
-        proc = subprocess.run(
+        # One window of scripts/starved_or_hung.py: a fixture starved under the suite's SCHED_IDLE
+        # gets more; a hung or spinning one raises NoAnswer, a TimeoutExpired.
+        proc = starved_or_hung.run(
             ["bash", str(path)],
-            capture_output=True,
             text=True,
-            timeout=TIMEOUT_SECONDS,
+            window=TIMEOUT_SECONDS,
             cwd=td,
             env=fixture_env,
         )

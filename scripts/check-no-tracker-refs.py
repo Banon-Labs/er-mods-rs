@@ -62,10 +62,12 @@ import argparse
 import collections
 import importlib.util
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GIT_TIMEOUT_SECONDS = 30
@@ -283,11 +285,12 @@ def scan_text(rel: str, text: str) -> list[tuple[int, str, str, str]]:
 
 
 def tracked_paths(root: Path) -> list[str]:
-    out = subprocess.run(
+    # Windows of scripts/starved_or_hung.py: git starved under the suite's SCHED_IDLE gets more;
+    # hung or spinning it raises.
+    out = starved_or_hung.run(
         ["git", "-C", str(root), "ls-files", "-z"],
-        capture_output=True,
         check=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     ).stdout
     return [p.decode("utf-8") for p in out.split(b"\0") if p]
 
@@ -456,13 +459,13 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run(git + ["init", "-q"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["init", "-q"], check=True, window=GIT_TIMEOUT_SECONDS)
         (root / "a.rs").write_text("// see PR #" + "398\nfn f() {}\n", encoding="utf-8")
         (root / "b.md").write_text("PR #" + "398\n", encoding="utf-8")
         (root / "third_party").mkdir()
         (root / "third_party" / "c.rs").write_text("// PR #" + "398\n", encoding="utf-8")
         (root / "untracked.rs").write_text("// PR #" + "398\n", encoding="utf-8")
-        subprocess.run(git + ["add", "a.rs", "b.md", "third_party/c.rs"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["add", "a.rs", "b.md", "third_party/c.rs"], check=True, window=GIT_TIMEOUT_SECONDS)
         check("only tracked, unvendored source counts", [(f[0], f[1]) for f in scan_tree(root)], [("a.rs", 1)])
         (root / "a.rs").write_text("// see the history in git\nfn f() {}\n", encoding="utf-8")
         check("a clean tree has none", scan_tree(root), [])

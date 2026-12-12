@@ -40,12 +40,12 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import er_sibling  # noqa: E402
+import starved_or_hung  # noqa: E402
 from repo_source_scan import rust_source_files  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -78,11 +78,11 @@ def _provenance_module():
 
 def shells() -> list[tuple[str, str]]:
     """`(package, dll_stem)` for every ME3-loadable shell, from the one list that names them."""
-    result = subprocess.run(
+    # One window of scripts/starved_or_hung.py: starved under the suite's SCHED_IDLE it gets more.
+    result = starved_or_hung.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "me3-dll-list.py"), "--pairs"],
-        capture_output=True,
         text=True,
-        timeout=SUBPROCESS_TIMEOUT,
+        window=SUBPROCESS_TIMEOUT,
         check=True,
     )
     pairs = []

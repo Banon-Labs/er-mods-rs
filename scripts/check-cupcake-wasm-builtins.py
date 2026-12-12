@@ -40,10 +40,14 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# opa and cupcake run under windows of scripts/starved_or_hung.py, not one wall-clock cut: starved
+# under the suite's SCHED_IDLE they get more; hung or spinning they raise.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CUPCAKE_DIR = REPO_ROOT / ".cupcake"
@@ -104,9 +108,7 @@ _STRIP = re.compile(
 
 def opa_builtin_names() -> set[str]:
     """Authoritative builtin list from the installed OPA, not a hand-copied table."""
-    out = subprocess.run(
-        ["opa", "capabilities", "--current"], capture_output=True, text=True, timeout=25
-    )
+    out = starved_or_hung.run(["opa", "capabilities", "--current"], text=True)
     if out.returncode != 0:
         raise SystemExit("check-cupcake-wasm-builtins: `opa capabilities --current` failed")
     return {b["name"] for b in json.loads(out.stdout).get("builtins", [])}
@@ -213,14 +215,14 @@ def run_probes(targets: dict[str, str]) -> set[str]:
         for name, recipe in sorted(targets.items()):
             rule_id, src = probe_policy(name, recipe)
             probe.write_text(src, encoding="utf-8")
-            out = subprocess.run(
+            out = starved_or_hung.run(
                 [
                     "cupcake", "eval",
                     "--harness", "claude",
                     "--policy-dir", str(root),
                     "--global-config", str(global_root),
                 ],
-                input=event, capture_output=True, text=True, timeout=25,
+                input=event, text=True,
             )
             if f"{rule_id}|" in out.stdout:
                 fired.add(rule_id)

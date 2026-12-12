@@ -22,9 +22,11 @@ fingerprint/lock files that have no telling extension.
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 # Compiler/linker output. Deliberately not `.bin` or `.dcx` -- this repo has
 # legitimate reasons to discuss those, and game assets are covered by their own rule
@@ -64,14 +66,12 @@ def tracked_files(repo_root: Path) -> list[str]:
 
     The index alone let a new, unstaged file pass locally and fail CI once committed (measured
     2026-11-25 on the comment-caps gate, which selected its files the same way)."""
-    out = subprocess.run(
+    # Windows of scripts/starved_or_hung.py rather than one wall-clock cut: git starved under the
+    # suite's SCHED_IDLE gets more, and a hung or spinning one still fails the gate fast.
+    out = starved_or_hung.run(
         ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        capture_output=True,
         text=True,
         check=True,
-        # Required by scripts/check-no-timeouts.py: every subprocess gets an explicit
-        # bound <= 30s so a mistake fails fast instead of hanging the gate.
-        timeout=30,
     ).stdout
     # An unmerged path is listed once per stage; the dict keeps the first and the order.
     return [p for p in dict.fromkeys(out.split("\0")) if p]
@@ -122,10 +122,10 @@ def selftest() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run(git + ["init", "-q"], check=True, timeout=30)
+        starved_or_hung.run(git + ["init", "-q"], check=True)
         (root / ".gitignore").write_text("ignored.dll\n", encoding="utf-8")
         (root / "src.rs").write_text("fn main() {}\n", encoding="utf-8")
-        subprocess.run(git + ["add", ".gitignore", "src.rs"], check=True, timeout=30)
+        starved_or_hung.run(git + ["add", ".gitignore", "src.rs"], check=True)
         (root / "stray.exe").write_bytes(b"MZ")
         (root / "ignored.dll").write_bytes(b"MZ")
         build, binary = violations(tracked_files(root))

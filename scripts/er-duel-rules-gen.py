@@ -33,6 +33,10 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Children run under windows of scripts/starved_or_hung.py: starved under the check suite's
+# SCHED_IDLE they get more; hung or spinning they raise (a TimeoutExpired).
+sys.path.insert(0, HERE)
+import starved_or_hung  # noqa: E402
 ROOT = os.path.dirname(HERE)
 OUT = os.path.join(ROOT, 'crates', 'er-duel-rules-core', 'src', 'tables.rs')
 # Everything a ban of the player's own can name, for the DLL's menu: the same catalog the agent
@@ -1413,8 +1417,8 @@ def with_frida_block(agent, block):
 def rustfmt(text):
     """The table as `cargo fmt` would leave it, so `--check` and the formatting gate agree."""
     try:
-        done = subprocess.run(['rustfmt', '--edition', '2024', '--emit', 'stdout'],
-                              input=text, capture_output=True, text=True, timeout=20)
+        done = starved_or_hung.run(['rustfmt', '--edition', '2024', '--emit', 'stdout'],
+                                   input=text, text=True, window=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SystemExit(f'er-duel-rules-gen: rustfmt unavailable: {e}')
     if done.returncode != 0:
@@ -1433,19 +1437,20 @@ def main():
     if a.test_agent:
         test = os.path.join(HERE, 'test-er-duel-rules-frida.cjs')
         try:
-            code = subprocess.run(['node', test], timeout=25).returncode
+            code = starved_or_hung.run(['node', test], capture_output=False, window=25).returncode
         except OSError as e:
             print(f'er-duel-rules-gen: node is required to test the Frida agent: {e}', file=sys.stderr)
             return 1
         # The Cheat Engine port is Lua 5.3 (Cheat Engine's own); 5.4 and later run it unchanged.
         # The rules-file editor writes what both referees read; its selftest has the agent read it.
-        bans = subprocess.run([sys.executable, os.path.join(HERE, 'er-duel-rules-bans.py'),
-                               '--selftest'], timeout=25).returncode
+        bans = starved_or_hung.run([sys.executable, os.path.join(HERE, 'er-duel-rules-bans.py'),
+                                    '--selftest'], capture_output=False, window=25).returncode
         lua = next((shutil.which(n) for n in ('lua', 'lua5.4', 'lua5.3') if shutil.which(n)), None)
         if lua is None:
             print('er-duel-rules-gen: SKIP the Cheat Engine port tests (no lua 5.3+ on PATH)')
             return code or bans
-        ce = subprocess.run([lua, os.path.join(HERE, 'test-er-duel-rules-ce.lua')], timeout=25).returncode
+        ce = starved_or_hung.run([lua, os.path.join(HERE, 'test-er-duel-rules-ce.lua')],
+                                 capture_output=False, window=25).returncode
         return code or bans or ce
     try:
         g = Game()

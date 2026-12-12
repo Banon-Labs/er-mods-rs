@@ -51,10 +51,14 @@ import ast
 import collections
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+# git runs under windows of scripts/starved_or_hung.py, not one wall-clock cut: starved under the
+# suite's SCHED_IDLE it gets more; hung or spinning it raises.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (sits beside this script in scripts/)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORDS_PATH = REPO_ROOT / "scripts" / "comment-caps-words.txt"
@@ -493,11 +497,10 @@ def scan_file(path: Path, words: frozenset[str], rel: str) -> list[Finding]:
 
 def findings_at_head(rel: str, words: frozenset[str]) -> list[Finding] | None:
     """The same scan against `HEAD:<rel>`, or None when the file is new/unreadable there."""
-    proc = subprocess.run(
+    proc = starved_or_hung.run(
         ["git", "-C", str(REPO_ROOT), "show", f"HEAD:{rel}"],
-        capture_output=True,
         text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     )
     if proc.returncode:
         return None
@@ -542,12 +545,11 @@ def scanned_files(root: Path, *, untracked: bool = True) -> list[Path]:
     `untracked=False` is the index alone, staged files included, and is what `--update-baseline`
     records (see `recordable`)."""
     others = ["--others", "--exclude-standard"] if untracked else []
-    out = subprocess.run(
+    out = starved_or_hung.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", *others],
-        capture_output=True,
         text=True,
         check=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        window=GIT_TIMEOUT_SECONDS,
     ).stdout
     # An unmerged path is listed once per stage; the dict keeps the first and the order.
     return [
@@ -1021,10 +1023,10 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run(git + ["init", "-q"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["init", "-q"], check=True, window=GIT_TIMEOUT_SECONDS)
         (root / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
         (root / "tracked.py").write_text("# a calm comment\n", encoding="utf-8")
-        subprocess.run(git + ["add", ".gitignore", "tracked.py"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["add", ".gitignore", "tracked.py"], check=True, window=GIT_TIMEOUT_SECONDS)
         (root / "untracked.py").write_text("# RED is NOT a name\n", encoding="utf-8")
         (root / "ignored.py").write_text("# THE ignored one\n", encoding="utf-8")
         found = sorted(p.name for p in scanned_files(root))
@@ -1035,7 +1037,7 @@ def selftest() -> int:
         # The baseline writer records the index, staged files included, and never an untracked file:
         # CI checks out the commit without it and would fail its entry as a fall.
         (root / "staged.py").write_text("# RED is NOT a name\n", encoding="utf-8")
-        subprocess.run(git + ["add", "staged.py"], check=True, timeout=GIT_TIMEOUT_SECONDS)
+        starved_or_hung.run(git + ["add", "staged.py"], check=True, window=GIT_TIMEOUT_SECONDS)
         findings = [f for p in scanned_files(root) for f in scan_file(p, words, p.name)]
         check(
             "the baseline writer records staged files and leaves untracked ones out",
