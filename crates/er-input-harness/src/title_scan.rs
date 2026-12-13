@@ -10,7 +10,7 @@
 //! faulting), and scan for a pointer-slot equal to the vtable whose `+0x10` slot equals the state table.
 //!
 //! All reads are fault-safe (`ReadProcessMemory` on the current-process pseudo handle, same idiom as
-//! `win32::read_usize`/`read_u8`), so a not-yet-initialized/garbage pointer can never fault the game
+//! `er_game_base::mem::safe_read_usize`/`safe_read_u8`), so a not-yet-initialized/garbage pointer can never fault the game
 //! thread. The full-memory scan is THROTTLED (attempted only every ~120 calls until the owner is found)
 //! so a not-found state does not scan every frame and cripple FPS. Game-thread only.
 
@@ -23,8 +23,9 @@ use windows::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
 };
 
+use er_game_base::mem::{safe_read_u8, safe_read_u32, safe_read_usize};
+
 use crate::log::harness_log;
-use crate::win32::{read_u8, read_u32, read_usize};
 
 // --- RVAs / offsets off the game image base (0x140000000), bd title-continue-is-accept-byte-not-keystate ---
 /// Title-owner vtable RVA -- `[owner+0x00]` equals `base + this`.
@@ -96,7 +97,7 @@ fn cur_proc() -> HANDLE {
 
 /// Scan a single 64KB chunk (already read into `buf`) for a candidate title owner. Returns the owner
 /// address when a pointer-slot equals the vtable and that candidate's `+0x10` slot equals the state
-/// table. Fault-safe: `ReadProcessMemory` never faults, and the `+0x10` cross-check uses `read_usize`.
+/// table. Fault-safe: `ReadProcessMemory` never faults, and the `+0x10` cross-check uses `safe_read_usize`.
 fn scan_chunk(
     want_vtable: usize,
     want_table: usize,
@@ -123,7 +124,7 @@ fn scan_chunk(
         let val = usize::from_ne_bytes(buf[i..i + core::mem::size_of::<usize>()].try_into().ok()?);
         if val == want_vtable {
             let candidate = addr + i;
-            if unsafe { read_usize(candidate + TITLE_OWNER_INSTANCE_TABLE_OFFSET) }
+            if unsafe { safe_read_usize(candidate + TITLE_OWNER_INSTANCE_TABLE_OFFSET) }
                 == Some(want_table)
             {
                 return Some(candidate);
@@ -217,7 +218,7 @@ pub fn find_title_owner(base: usize) -> Option<usize> {
             TITLE_OWNER_VTABLE_RVA,
             "TITLE_OWNER_VTABLE_RVA",
         );
-        if want_vtable != 0 && unsafe { read_usize(cached) } == Some(want_vtable) {
+        if want_vtable != 0 && unsafe { safe_read_usize(cached) } == Some(want_vtable) {
             return Some(cached);
         }
         // The owner was freed / vtable no longer matches -> invalidate and rescan (throttled).
@@ -236,7 +237,7 @@ pub fn find_title_owner(base: usize) -> Option<usize> {
     if !OWNER_LOGGED.swap(true, Ordering::SeqCst) {
         harness_log!(
             "title_scan: captured title owner 0x{owner:x} (vtable base+0x{TITLE_OWNER_VTABLE_RVA:x}, state-table base+0x{INNER_TITLE_STATE_TABLE_RVA:x}, state={})",
-            unsafe { read_usize(owner + TITLE_OWNER_STATE_OFFSET) }
+            unsafe { safe_read_usize(owner + TITLE_OWNER_STATE_OFFSET) }
                 .map_or(-1, |v| (v & 0xffff_ffff) as u32 as i32)
         );
     }
@@ -248,16 +249,16 @@ pub fn title_state(base: usize) -> i32 {
     let Some(owner) = find_title_owner(base) else {
         return -1;
     };
-    unsafe { read_usize(owner + TITLE_OWNER_STATE_OFFSET) }
+    unsafe { safe_read_usize(owner + TITLE_OWNER_STATE_OFFSET) }
         .map_or(-1, |v| (v & 0xffff_ffff) as u32 as i32)
 }
 
 /// The TitleTopDialog pointer (`owner+0xe0`), validated by its vtable, or `None`.
 pub fn title_dialog(base: usize) -> Option<usize> {
     let owner = find_title_owner(base)?;
-    let dialog =
-        (unsafe { read_usize(owner + TITLE_OWNER_DIALOG_E0_OFFSET) }).filter(|p| *p >= HEAP_LO)?;
-    let vtable = unsafe { read_usize(dialog) }?;
+    let dialog = (unsafe { safe_read_usize(owner + TITLE_OWNER_DIALOG_E0_OFFSET) })
+        .filter(|p| *p >= HEAP_LO)?;
+    let vtable = unsafe { safe_read_usize(dialog) }?;
     // Through the build gate, and never satisfied by zero. When `CS::TitleTopDialog`'s vtable moved
     // on 1.17, the raw `base + RVA` of the older build matched nothing: `title_dialog` returned
     // `None` for the whole session and everything downstream of it -- `title_dialog_a40`, the
@@ -276,7 +277,7 @@ pub fn title_dialog(base: usize) -> Option<usize> {
 pub fn title_dialog_a40(base: usize) -> i32 {
     match title_dialog(base) {
         Some(dialog) => {
-            (unsafe { read_u8(dialog + TITLETOP_DIALOG_A40_OFFSET) }).map_or(-1, i32::from)
+            (unsafe { safe_read_u8(dialog + TITLETOP_DIALOG_A40_OFFSET) }).map_or(-1, i32::from)
         }
         None => -1,
     }
@@ -346,10 +347,8 @@ pub fn title_dialog_in_loop(base: usize) -> bool {
 /// The title menu's row cursor (`dialog+0xb0c`), or -1 when there is no dialog to read.
 pub fn title_cursor(base: usize) -> i32 {
     match title_dialog(base) {
-        Some(dialog) => {
-            unsafe { crate::win32::read_u32(dialog + TITLETOP_DIALOG_CURSOR_B0C_OFFSET) }
-                .map_or(-1, |v| v as i32)
-        }
+        Some(dialog) => unsafe { safe_read_u32(dialog + TITLETOP_DIALOG_CURSOR_B0C_OFFSET) }
+            .map_or(-1, |v| v as i32),
         None => -1,
     }
 }
@@ -363,8 +362,8 @@ pub fn set_title_cursor_continue(base: usize) -> bool {
     let Some(dialog) = title_dialog(base) else {
         return false;
     };
-    let bound =
-        unsafe { read_u32(dialog + TITLETOP_DIALOG_ROW_BOUND_B08_OFFSET) }.map_or(0, |v| v as i32);
+    let bound = unsafe { safe_read_u32(dialog + TITLETOP_DIALOG_ROW_BOUND_B08_OFFSET) }
+        .map_or(0, |v| v as i32);
     if bound <= TITLE_CURSOR_CONTINUE_ROW {
         return false;
     }

@@ -4,8 +4,8 @@
 //! read the product DLL's `SYSTEM_QUIT_INGAME_TOP_WINDOW` / `SYSTEM_QUIT_QUICKLOAD_PHASE` /
 //! menu-window latches (those live in `er_quickload.dll`'s image). Those product statics are
 //! themselves derived from game memory, so the harness re-derives what it needs the same way
-//! `er-reload-trace` reads the game: `GetModuleHandleA(NULL)` for the image base, then
-//! fault-safe `ReadProcessMemory` walks of the known singletons.
+//! `er-reload-trace` reads the game: `er_game_base::mem::game_module_base` for the image base,
+//! then fault-safe `er_game_base::mem` reads walking the known singletons.
 //!
 //! Coarse vs precise (honest limit): the product's window latches are populated by native menu-window
 //! ctor hooks (`menu_window_job_ctor_*`, the `SetState` trace). Standalone, a *precise* window
@@ -17,8 +17,10 @@
 
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering};
 
+use er_game_base::mem::{game_module_base, safe_read_u8, safe_read_u32, safe_read_usize};
+
 use crate::log::harness_log;
-use crate::win32::{GetModuleHandleA, read_usize};
+use crate::win32::GetModuleHandleA;
 
 // RVAs/offsets ported verbatim from the product's constant tree (image base 0x140000000):
 //   GAME_DATA_MAN_GLOBAL_RVA / +0x08 PlayerGameData -- er-reload-trace src/lib.rs
@@ -52,12 +54,6 @@ fn plausible_ptr(value: usize) -> bool {
     (HEAP_LO..HEAP_HI).contains(&value) && value.is_multiple_of(core::mem::align_of::<usize>())
 }
 
-/// The game image base (`GetModuleHandleA(NULL)`), or `None` before the image is mapped.
-pub fn game_base() -> Option<usize> {
-    let base = unsafe { GetModuleHandleA(std::ptr::null()) } as usize;
-    (base != 0).then_some(base)
-}
-
 /// True when the product DLL (`er_quickload.dll`) is loaded in this process -- a real runtime condition
 /// (not a marker file): when the product is present the harness is a companion (the product owns the
 /// drive), so the standalone boot/menu drive must stand down and not fight it.
@@ -79,7 +75,7 @@ fn deref_singleton(base: usize, rva: usize, what: &'static str) -> Option<usize>
     if address == 0 {
         return None;
     }
-    let p = unsafe { read_usize(address) }?;
+    let p = unsafe { safe_read_usize(address) }?;
     plausible_ptr(p).then_some(p)
 }
 
@@ -87,28 +83,29 @@ fn deref_singleton(base: usize, rva: usize, what: &'static str) -> Option<usize>
 /// resident. This replaces the product's `IN_WORLD_REACHED` static (which the product sets from its
 /// own SetState trace) with a passive read the harness can make independently.
 pub fn player_present() -> bool {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return false;
     };
     let Some(gdm) = deref_singleton(base, GAME_DATA_MAN_GLOBAL_RVA, "GAME_DATA_MAN_GLOBAL_RVA")
     else {
         return false;
     };
-    unsafe { read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) }.is_some_and(plausible_ptr)
+    unsafe { safe_read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) }
+        .is_some_and(plausible_ptr)
 }
 
 /// Top-menu-window PROXY: `CSMenuMan.menuData` (+0x8) non-null indicates a menu-data owner exists.
 /// Returns the pointer (for change-detection) or 0. This is the coarse re-derivation of the product's
 /// `SYSTEM_QUIT_INGAME_TOP_WINDOW` latch -- it proves *a* menu is up, not *which* one (see module doc).
 pub fn menu_data_ptr() -> usize {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return 0;
     };
     let Some(menu_man) = deref_singleton(base, CS_MENU_MAN_GLOBAL_RVA, "CS_MENU_MAN_GLOBAL_RVA")
     else {
         return 0;
     };
-    unsafe { read_usize(menu_man + CS_MENU_MAN_MENU_DATA_OFFSET) }
+    unsafe { safe_read_usize(menu_man + CS_MENU_MAN_MENU_DATA_OFFSET) }
         .filter(|p| plausible_ptr(*p))
         .unwrap_or(0)
 }
@@ -120,14 +117,14 @@ pub fn menu_data_ptr() -> usize {
 const GAME_DATA_MAN_PLAY_TIME_A0_OFFSET: usize = 0xa0;
 
 pub fn play_time_ms() -> i64 {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return -1;
     };
     let Some(gdm) = deref_singleton(base, GAME_DATA_MAN_GLOBAL_RVA, "GAME_DATA_MAN_GLOBAL_RVA")
     else {
         return -1;
     };
-    unsafe { read_usize(gdm + GAME_DATA_MAN_PLAY_TIME_A0_OFFSET) }
+    unsafe { safe_read_usize(gdm + GAME_DATA_MAN_PLAY_TIME_A0_OFFSET) }
         .map_or(-1, |v| i64::from((v & 0xffff_ffff) as u32))
 }
 
@@ -183,13 +180,14 @@ const NOW_LOADING_FLAG_ED_OFFSET: usize = 0xed;
 /// `0x14067b310`) and `IsSaveState2` (`0x14067b2f0`), each a two-instruction
 /// `cmp dword ptr [rax+0xb80], N` off the GameMan singleton.
 pub fn save_state() -> i32 {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return -1;
     };
     let Some(gm) = deref_singleton(base, GAME_MAN_SINGLETON_RVA, "GAME_MAN_SINGLETON_RVA") else {
         return -1;
     };
-    unsafe { read_usize(gm + GAME_MAN_SAVE_STATE_B80_OFFSET) }.map_or(-1, |v| (v & 0xff) as i32)
+    unsafe { safe_read_usize(gm + GAME_MAN_SAVE_STATE_B80_OFFSET) }
+        .map_or(-1, |v| (v & 0xff) as i32)
 }
 
 /// `GameMan::stayInMultipleAreaBlockId` (+0xc30, i32): during the load window, the `BlockId` of
@@ -202,13 +200,13 @@ const GAME_MAN_STAY_IN_MULTIPLE_AREA_BLOCK_ID_C30_OFFSET: usize = 0xc30;
 const GAME_MAN_SAVED_MAP_TITLE_DEFAULT: i32 = 0x0a01_0000;
 /// `GameMan::stayInMultipleAreaBlockId` (+0xc30), or -1 when it cannot be read.
 pub fn stay_in_multiple_area_block_id() -> i32 {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return -1;
     };
     let Some(gm) = deref_singleton(base, GAME_MAN_SINGLETON_RVA, "GAME_MAN_SINGLETON_RVA") else {
         return -1;
     };
-    unsafe { read_usize(gm + GAME_MAN_STAY_IN_MULTIPLE_AREA_BLOCK_ID_C30_OFFSET) }
+    unsafe { safe_read_usize(gm + GAME_MAN_STAY_IN_MULTIPLE_AREA_BLOCK_ID_C30_OFFSET) }
         .map_or(-1, |v| (v & 0xffff_ffff) as u32 as i32)
 }
 
@@ -232,7 +230,7 @@ pub fn world_map_mounted() -> bool {
 /// NowLoading latch (deref base+0x3d67f48 -> +0xED): set while/after a load screen; a load-activity
 /// signal (lingers). Non-zero = loading activity seen.
 pub fn now_loading() -> bool {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return false;
     };
     let Some(helper) =
@@ -240,7 +238,7 @@ pub fn now_loading() -> bool {
     else {
         return false;
     };
-    unsafe { read_usize(helper + NOW_LOADING_FLAG_ED_OFFSET) }.is_some_and(|v| (v & 0xff) != 0)
+    unsafe { safe_read_usize(helper + NOW_LOADING_FLAG_ED_OFFSET) }.is_some_and(|v| (v & 0xff) != 0)
 }
 
 // Flip-timing semaphore. CSFlipperImp singleton base+0x4590b78; fixed_spf f32@+0x1c is the game's
@@ -258,28 +256,28 @@ const CS_FLIPPER_MODE_CURRENT_C_OFFSET: usize = 0xc;
 /// CSFlipperImp fixed_spf (+0x1c, f32): the game's frame-time target. 0.05 = the 20fps loading cap,
 /// 0.0167 = 60fps. -1.0 if unavailable. The decisive load-completion / fps-cap semaphore.
 pub fn flip_fixed_spf() -> f32 {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return -1.0;
     };
     let Some(flipper) = deref_singleton(base, CS_FLIPPER_SINGLETON_RVA, "CS_FLIPPER_SINGLETON_RVA")
     else {
         return -1.0;
     };
-    unsafe { read_usize(flipper + CS_FLIPPER_FIXED_SPF_1C_OFFSET) }
+    unsafe { safe_read_usize(flipper + CS_FLIPPER_FIXED_SPF_1C_OFFSET) }
         .map_or(-1.0, |v| f32::from_bits((v & 0xffff_ffff) as u32))
 }
 
 /// CSFlipperImp flip mode_current (+0xc, i32): which flip mode is engaged (FLIP_20FPS_ADAPTIVE forces
 /// the 0.05 cap; FLIP_60FPS_VSYNC_ON is the default). -1 if unavailable.
 pub fn flip_mode_current() -> i32 {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return -1;
     };
     let Some(flipper) = deref_singleton(base, CS_FLIPPER_SINGLETON_RVA, "CS_FLIPPER_SINGLETON_RVA")
     else {
         return -1;
     };
-    unsafe { read_usize(flipper + CS_FLIPPER_MODE_CURRENT_C_OFFSET) }
+    unsafe { safe_read_usize(flipper + CS_FLIPPER_MODE_CURRENT_C_OFFSET) }
         .map_or(-1, |v| (v & 0xffff_ffff) as i32)
 }
 
@@ -340,7 +338,8 @@ pub const OPTIONSETTING_MENU_ID: i32 = 0x25;
 pub const OPTIONSETTING_QUIT_TAB_INDEX: i32 = 8;
 
 fn input_mgr() -> usize {
-    game_base()
+    game_module_base()
+        .ok()
         .and_then(|b| deref_singleton(b, CS_MENU_MAN_GLOBAL_RVA, "CS_MENU_MAN_GLOBAL_RVA"))
         .unwrap_or(0)
 }
@@ -378,10 +377,9 @@ pub fn menu_input_gate() -> Option<(u8, u8, usize)> {
     if im == 0 {
         return None;
     }
-    let gate_19 = unsafe { crate::win32::read_u8(im + CS_MENU_MAN_INPUT_GATE_19_OFFSET) }?;
-    let disable_cursor =
-        unsafe { crate::win32::read_u8(im + CS_MENU_MAN_DISABLE_MOUSE_CURSOR_1A_OFFSET) }?;
-    let gate_798 = unsafe { read_usize(im + CS_MENU_MAN_INPUT_GATE_798_OFFSET) }?;
+    let gate_19 = unsafe { safe_read_u8(im + CS_MENU_MAN_INPUT_GATE_19_OFFSET) }?;
+    let disable_cursor = unsafe { safe_read_u8(im + CS_MENU_MAN_DISABLE_MOUSE_CURSOR_1A_OFFSET) }?;
+    let gate_798 = unsafe { safe_read_usize(im + CS_MENU_MAN_INPUT_GATE_798_OFFSET) }?;
     Some((gate_19, disable_cursor, gate_798))
 }
 
@@ -395,12 +393,12 @@ pub fn top_menu_job_ptr() -> usize {
     if im == 0 {
         return 0;
     }
-    let Some(popup) = (unsafe { read_usize(im + CS_MENU_MAN_POPUP_MENU_80_OFFSET) })
+    let Some(popup) = (unsafe { safe_read_usize(im + CS_MENU_MAN_POPUP_MENU_80_OFFSET) })
         .filter(|p| plausible_ptr(*p))
     else {
         return 0;
     };
-    unsafe { read_usize(popup + CS_POPUP_CURRENT_TOP_JOB_B0_OFFSET) }
+    unsafe { safe_read_usize(popup + CS_POPUP_CURRENT_TOP_JOB_B0_OFFSET) }
         .filter(|p| plausible_ptr(*p))
         .unwrap_or(0)
 }
@@ -458,7 +456,7 @@ fn top_window() -> usize {
     if job == 0 {
         return 0;
     }
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return 0;
     };
     // One BFS per distinct top job, not per call: `top_menu_id`, `pause_menu_grid`,
@@ -475,7 +473,7 @@ fn top_window() -> usize {
             return 0;
         }
         let vtable = CACHED_TOP_WINDOW_VTABLE.load(Ordering::Relaxed);
-        if unsafe { read_usize(window) } == Some(vtable) {
+        if unsafe { safe_read_usize(window) } == Some(vtable) {
             return window;
         }
     }
@@ -485,7 +483,7 @@ fn top_window() -> usize {
     let vtable = if resolved == 0 {
         0
     } else {
-        unsafe { read_usize(resolved) }.unwrap_or(0)
+        unsafe { safe_read_usize(resolved) }.unwrap_or(0)
     };
     CACHED_TOP_JOB.store(job, Ordering::Relaxed);
     CACHED_TOP_WINDOW.store(resolved, Ordering::Relaxed);
@@ -620,7 +618,8 @@ pub fn top_menu_id() -> i32 {
     if w == 0 {
         return -1;
     }
-    unsafe { read_usize(w + TOP_WINDOW_MENU_ID_180_OFFSET) }.map_or(-1, |v| (v & 0xffff) as i32)
+    unsafe { safe_read_usize(w + TOP_WINDOW_MENU_ID_180_OFFSET) }
+        .map_or(-1, |v| (v & 0xffff) as i32)
 }
 
 /// `GLOBAL_CSPcKeyConfig` (2.7.2.0 RVA `0x3d64f28`). Resolved from `mov rcx, [rip+0x360dc18]` at
@@ -674,7 +673,7 @@ pub const KEY_CONFIG_MAX_MENU_CODE: u32 = 0x36;
 /// `base + 0x3c4ba10`, indexed by `keyId - 0x46`. Read that table rather than transcribing it: a
 /// copy is a second source of truth that goes stale on the next patch and names the wrong key.
 ///
-/// The dwords are read as five separate byte-quads rather than through `read_usize`, which would
+/// The dwords are read as five separate byte-quads rather than through `safe_read_usize`, which would
 /// pack two dwords into one value and silently truncate.
 pub fn menu_code_binding_row(code: u32) -> Option<[u32; 5]> {
     menu_code_row_in(code, KEY_CONFIG_BINDING_TABLE_OFFSET)
@@ -691,7 +690,7 @@ fn menu_code_row_in(code: u32, table_offset: usize) -> Option<[u32; 5]> {
     if code >= KEY_CONFIG_MAX_MENU_CODE {
         return None;
     }
-    let base = game_base()?;
+    let base = game_module_base().ok()?;
     let config = deref_singleton(
         base,
         CS_PC_KEY_CONFIG_GLOBAL_RVA,
@@ -700,7 +699,7 @@ fn menu_code_row_in(code: u32, table_offset: usize) -> Option<[u32; 5]> {
     let entry = config + table_offset + KEY_CONFIG_BINDING_STRIDE * code as usize;
     let mut row = [0u32; 5];
     for (index, slot) in row.iter_mut().enumerate() {
-        *slot = unsafe { crate::win32::read_u32(entry + index * 4) }?;
+        *slot = unsafe { safe_read_u32(entry + index * 4) }?;
     }
     Some(row)
 }
@@ -768,7 +767,7 @@ pub fn optionsetting_current_pane() -> usize {
         return 0;
     }
     unsafe {
-        read_usize(
+        safe_read_usize(
             w + OPTIONSETTING_COMPOSITE_1768_OFFSET
                 + OPTIONSETTING_COMPOSITE_CURRENT_PANE_B8_OFFSET,
         )
@@ -817,14 +816,14 @@ pub fn pause_menu_grid() -> Option<(usize, i32)> {
     for slot in 0..MENU_WINDOW_SCAN_QWORDS {
         let offset = slot * 8;
         let Some(candidate) =
-            (unsafe { read_usize(window + offset) }).filter(|c| plausible_ptr(*c))
+            (unsafe { safe_read_usize(window + offset) }).filter(|c| plausible_ptr(*c))
         else {
             continue;
         };
-        if unsafe { read_usize(candidate) } != Some(grid_vtable) {
+        if unsafe { safe_read_usize(candidate) } != Some(grid_vtable) {
             continue;
         }
-        let selected = unsafe { read_usize(candidate + GRID_CONTROL_SELECTED_D4_OFFSET) }
+        let selected = unsafe { safe_read_usize(candidate + GRID_CONTROL_SELECTED_D4_OFFSET) }
             .map_or(-1, |v| (v & 0xffff_ffff) as i32);
         return Some((offset, selected));
     }
@@ -857,20 +856,20 @@ const EQUIP_INVENTORY_NEXT_SORT_ID_84_OFFSET: usize = 0x84;
 /// It is not a general-purpose "did anything happen" flag: it also rises when the player picks
 /// something up. During a driven run nothing else adds items, which is what makes it usable here.
 pub fn carried_next_sort_id() -> i64 {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return -1;
     };
     let Some(gdm) = deref_singleton(base, GAME_DATA_MAN_GLOBAL_RVA, "GAME_DATA_MAN_GLOBAL_RVA")
     else {
         return -1;
     };
-    let Some(pgd) = (unsafe { read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) })
+    let Some(pgd) = (unsafe { safe_read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) })
         .filter(|p| plausible_ptr(*p))
     else {
         return -1;
     };
     let inventory = pgd + PLAYER_GAME_DATA_EQUIP_2B0_OFFSET + EQUIP_GAME_DATA_INVENTORY_158_OFFSET;
-    unsafe { read_usize(inventory + EQUIP_INVENTORY_NEXT_SORT_ID_84_OFFSET) }
+    unsafe { safe_read_usize(inventory + EQUIP_INVENTORY_NEXT_SORT_ID_84_OFFSET) }
         .map_or(-1, |v| i64::from((v & 0xffff_ffff) as u32))
 }
 
@@ -929,12 +928,14 @@ pub fn optionsetting_tab_index() -> i32 {
         return -1;
     }
     let Some(view) = (unsafe {
-        read_usize(w + OPTIONSETTING_TAB_CONTROL_1870_OFFSET + OPTIONSETTING_TAB_VIEW_10_OFFSET)
+        safe_read_usize(
+            w + OPTIONSETTING_TAB_CONTROL_1870_OFFSET + OPTIONSETTING_TAB_VIEW_10_OFFSET,
+        )
     })
     .filter(|p| plausible_ptr(*p)) else {
         return -1;
     };
-    unsafe { read_usize(view + OPTIONSETTING_TAB_INDEX_D4_OFFSET) }
+    unsafe { safe_read_usize(view + OPTIONSETTING_TAB_INDEX_D4_OFFSET) }
         .map_or(-1, |v| (v & 0xffff_ffff) as i32)
 }
 
@@ -949,7 +950,8 @@ pub fn menu_flags() -> u32 {
     if im == 0 {
         return 0;
     }
-    unsafe { read_usize(im + CS_MENU_MAN_FLAGS_1C_OFFSET) }.map_or(0, |v| (v & 0xffff_ffff) as u32)
+    unsafe { safe_read_usize(im + CS_MENU_MAN_FLAGS_1C_OFFSET) }
+        .map_or(0, |v| (v & 0xffff_ffff) as u32)
 }
 
 /// Return-title request byte (menuData+0x5d == 1): the quit-to-title functor fired = quit started.
@@ -958,12 +960,13 @@ pub fn return_title_requested() -> bool {
     if im == 0 {
         return false;
     }
-    let Some(md) =
-        (unsafe { read_usize(im + CS_MENU_MAN_MENU_DATA_OFFSET) }).filter(|p| plausible_ptr(*p))
+    let Some(md) = (unsafe { safe_read_usize(im + CS_MENU_MAN_MENU_DATA_OFFSET) })
+        .filter(|p| plausible_ptr(*p))
     else {
         return false;
     };
-    unsafe { read_usize(md + MENU_DATA_RETURN_TITLE_5D_OFFSET) }.is_some_and(|v| (v & 0xff) == 1)
+    unsafe { safe_read_usize(md + MENU_DATA_RETURN_TITLE_5D_OFFSET) }
+        .is_some_and(|v| (v & 0xff) == 1)
 }
 
 /// Read the optional drive-mode flag file: one of `boot`, `reload`, `reload2`, `full`. An absent
@@ -1013,8 +1016,8 @@ pub fn request_return_to_title() -> bool {
     if im == 0 {
         return false;
     }
-    let Some(md) =
-        (unsafe { read_usize(im + CS_MENU_MAN_MENU_DATA_OFFSET) }).filter(|p| plausible_ptr(*p))
+    let Some(md) = (unsafe { safe_read_usize(im + CS_MENU_MAN_MENU_DATA_OFFSET) })
+        .filter(|p| plausible_ptr(*p))
     else {
         return false;
     };
@@ -1064,8 +1067,9 @@ pub fn companion_autoload_requested() -> bool {
 
 /// Compact one-line state snapshot for the log (mirrors the trace DLL's `snapshot()` habit).
 pub fn snapshot() -> String {
-    let base = game_base().unwrap_or(0);
-    let gdm = game_base()
+    let base = game_module_base().unwrap_or(0);
+    let gdm = game_module_base()
+        .ok()
         .and_then(|b| deref_singleton(b, GAME_DATA_MAN_GLOBAL_RVA, "GAME_DATA_MAN_GLOBAL_RVA"))
         .unwrap_or(0);
     format!(

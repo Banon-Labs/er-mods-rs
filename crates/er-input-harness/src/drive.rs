@@ -168,7 +168,7 @@ fn probe_menu_tick(im: usize, frame: u64) -> bool {
         // Per-frame direct stamp (the builder hook is too sparse in-menu, bd decisive-builder-not-perframe):
         // write source+0x88[hold] every frame so the menu consistently sees the held key.
         set_vk_id(hold);
-        if let Some(base) = crate::game_mem::game_base() {
+        if let Ok(base) = er_game_base::mem::game_module_base() {
             unsafe { crate::pad_inject::stamp_vk_direct(base, hold, 1) };
         }
         if frame.is_multiple_of(PROBE_LOG_EVERY) {
@@ -217,7 +217,7 @@ fn probe_menu_tick(im: usize, frame: u64) -> bool {
         // RPM tree-walk that stopped the drive, bd BISECT-stamp_vk_direct-stops-drive).
         // Edge test: write 1 on held frames, 0 on release -> clean 0->1 edges the menu can repeat on
         // (bd decisive-source88... : held-1-only gave no edges). Every frame, cached pad = cheap.
-        if let Some(base) = crate::game_mem::game_base() {
+        if let Ok(base) = er_game_base::mem::game_module_base() {
             unsafe { crate::pad_inject::stamp_vk_direct(base, id, if held { 1 } else { 0 }) };
         }
         if local.is_multiple_of(PROBE_LOG_EVERY) {

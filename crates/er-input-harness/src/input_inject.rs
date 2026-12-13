@@ -20,8 +20,9 @@
 //! Both writes are guarded by a fault-safe readability probe first, so a not-yet-initialized singleton
 //! pointer can never fault the game thread.
 
+use er_game_base::mem::{safe_read_u8, safe_read_usize};
+
 use crate::log::harness_log;
-use crate::win32::{read_u8, read_usize};
 
 /// `inputmgr`/CSMenuMan singleton RVA (`SELECTBOT_INPUT_MANAGER_GLOBAL_RVA` /
 /// `GLOBAL_CSMENUMAN_RVA` in the product constant tree).
@@ -115,16 +116,17 @@ const MENU_OPEN_GUARD_EVENT_ID: usize = 0x1c;
 /// menu is already up. bd menu-gaps-closed-tabswitch...pausemenu-open-2026-07-22.
 pub fn request_open_ingame_menu(input_manager_ptr: usize) -> bool {
     let guard = input_manager_ptr + INPUTMGR_BITMAP_90_OFFSET + MENU_OPEN_GUARD_EVENT_ID;
-    if unsafe { read_u8(guard) }.is_none_or(|g| g & 1 != 0) {
+    if unsafe { safe_read_u8(guard) }.is_none_or(|g| g & 1 != 0) {
         return false;
     }
-    let Some(popup) = (unsafe { read_usize(input_manager_ptr + CS_MENU_MAN_POPUP_MENU_80_OFFSET) })
-        .filter(|p| *p >= HEAP_LO)
+    let Some(popup) =
+        (unsafe { safe_read_usize(input_manager_ptr + CS_MENU_MAN_POPUP_MENU_80_OFFSET) })
+            .filter(|p| *p >= HEAP_LO)
     else {
         return false;
     };
     let req = popup + POPUP_MENU_REQUEST_OPEN_INGAME_TOP_121_OFFSET;
-    if unsafe { read_u8(req) }.is_none() {
+    if unsafe { safe_read_u8(req) }.is_none() {
         return false;
     }
     // SAFETY: confirmed-readable byte in the live CSPopupMenu; +0x121 is the request-open-IngameTop
@@ -148,7 +150,7 @@ pub fn input_manager(base: usize) -> Option<usize> {
     if address == 0 {
         return None;
     }
-    unsafe { read_usize(address) }.filter(|p| *p >= HEAP_LO)
+    unsafe { safe_read_usize(address) }.filter(|p| *p >= HEAP_LO)
 }
 
 // --- Native EquipTop open (RE 2026-07-23) ---
@@ -192,14 +194,14 @@ const POPUP_COMPONENT_STACK_10_OFFSET: usize = 0x10;
 const POPUP_JOB_SERIAL_168_OFFSET: usize = 0x168;
 
 fn popup_menu(input_manager_ptr: usize) -> Option<usize> {
-    unsafe { read_usize(input_manager_ptr + CS_MENU_MAN_POPUP_MENU_80_OFFSET) }
+    unsafe { safe_read_usize(input_manager_ptr + CS_MENU_MAN_POPUP_MENU_80_OFFSET) }
         .filter(|p| *p >= HEAP_LO)
 }
 
 /// Read the CSPopupMenu job-submit serial (popup+0x168), or 0 when unresolvable.
 pub fn popup_job_serial(input_manager_ptr: usize) -> u64 {
     popup_menu(input_manager_ptr)
-        .and_then(|popup| unsafe { read_usize(popup + POPUP_JOB_SERIAL_168_OFFSET) })
+        .and_then(|popup| unsafe { safe_read_usize(popup + POPUP_JOB_SERIAL_168_OFFSET) })
         .unwrap_or(0) as u64
 }
 
@@ -280,7 +282,7 @@ pub fn native_open_optionsetting_menu(_base: usize, input_manager_ptr: usize) ->
 /// the write lands in the same frame the game re-polls the bitmap.
 pub fn tap_menu_event(input_manager_ptr: usize, event: MenuEvent) {
     let addr = input_manager_ptr + INPUTMGR_BITMAP_90_OFFSET + event.id();
-    if unsafe { read_u8(addr) }.is_none() {
+    if unsafe { safe_read_u8(addr) }.is_none() {
         return;
     }
     // SAFETY: `addr` is a confirmed-readable byte inside the live input manager; Or-ing the edge bit
@@ -302,7 +304,7 @@ pub fn tap_menu_event(input_manager_ptr: usize, event: MenuEvent) {
 /// Releasing explicitly costs one byte write and removes the assumption.
 pub fn release_menu_event(input_manager_ptr: usize, event: MenuEvent) {
     let addr = input_manager_ptr + INPUTMGR_BITMAP_90_OFFSET + event.id();
-    if unsafe { read_u8(addr) }.is_none() {
+    if unsafe { safe_read_u8(addr) }.is_none() {
         return;
     }
     // SAFETY: same confirmed-readable byte the press writes; clearing only the bit we set.
@@ -316,7 +318,7 @@ pub fn release_menu_event(input_manager_ptr: usize, event: MenuEvent) {
 /// flag was written at least once (for logging).
 pub fn keep_input_active(base: usize) -> bool {
     let Some(dluid) = (unsafe {
-        read_usize(er_game_base::mem::game_data_addr(
+        safe_read_usize(er_game_base::mem::game_data_addr(
             base,
             DLUID_SINGLETON_RVA,
             "DLUID_SINGLETON_RVA",
@@ -326,7 +328,7 @@ pub fn keep_input_active(base: usize) -> bool {
         return false;
     };
     let flag = dluid + DLUID_INPUT_ACTIVE_FLAG_OFFSET;
-    if unsafe { read_u8(flag) }.is_none() {
+    if unsafe { safe_read_u8(flag) }.is_none() {
         return false;
     }
     // SAFETY: confirmed-readable flag byte inside the live DLUID singleton.
@@ -351,7 +353,7 @@ pub fn advance_press_any_button(base: usize) -> bool {
         TITLE_GLOBAL_ACCEPT_BYTE_RVA,
         "TITLE_GLOBAL_ACCEPT_BYTE_RVA",
     );
-    if unsafe { read_u8(addr) }.is_none() {
+    if unsafe { safe_read_u8(addr) }.is_none() {
         return false;
     }
     // SAFETY: confirmed-readable byte in the mapped game image; this is the product's own accept-byte
@@ -368,7 +370,7 @@ pub fn log_resolution(base: usize) {
         "input-inject: base=0x{base:x} input_manager=0x{:x} dluid_present={} (direct keystate-bitmap + DLUID stay-active channel; no SendInput/XInput)",
         input_manager(base).unwrap_or(0),
         (unsafe {
-            read_usize(er_game_base::mem::game_data_addr(
+            safe_read_usize(er_game_base::mem::game_data_addr(
                 base,
                 DLUID_SINGLETON_RVA,
                 "DLUID_SINGLETON_RVA",

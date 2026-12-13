@@ -7,9 +7,10 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use er_game_base::mem::{game_module_base, safe_read_i32, safe_read_u8, safe_read_usize};
+
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_MAIN_SUCCESS: i32 = 1;
-const CURRENT_PROCESS_PSEUDO_HANDLE: isize = -1;
 const LOG_PATH: &str = "er-reload-trace.log";
 
 const GAME_MAN_SINGLETON_RVA: usize = er_game_base::rva::GAME_MAN_SINGLETON_RVA;
@@ -20,8 +21,9 @@ const GAME_DATA_MAN_GLOBAL_RVA: usize = er_game_base::rva::GAME_DATA_MAN_GLOBAL_
 /// It was `0x448464a8` here until 2026-08-30, and that was a transcription SLIP, not a migration
 /// casualty. The 1.16.2 VA was `0x1448464a8`, an RVA of `0x48464a8`; the old constant had dropped a
 /// leading `0x14` instead of the full image base, leaving an RVA of 0x448464a8 -- about 1.1 GB past
-/// the end of a 0x5e08000-byte image, on every build. `read_usize` is `ReadProcessMemory`-backed
-/// and the call site ended in `.unwrap_or(0)`, so the read never faulted and never logged: the
+/// the end of a 0x5e08000-byte image, on every build. `safe_read_usize` is
+/// `ReadProcessMemory`-backed and the call site ended in `.unwrap_or(0)`, so the read never
+/// faulted and never logged: the
 /// mount census in every trace line this DLL wrote until then reported `mounted_registry=0x0`
 /// because the address was unmappable, not because nothing was mounted.
 const MOUNTED_ARCHIVE_REGISTRY_RVA: usize = er_game_base::rva::DL_FILE_DEVICE_MANAGER_SINGLETON_RVA;
@@ -253,15 +255,7 @@ struct HookSpec {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetModuleHandleA(name: *const u8) -> *mut c_void;
     fn GetTickCount64() -> u64;
-    fn ReadProcessMemory(
-        process: isize,
-        base: *const c_void,
-        buffer: *mut c_void,
-        size: usize,
-        read: *mut usize,
-    ) -> i32;
 }
 
 /// This run's trace path: the launcher's redirect, else `LOG_PATH` beside `eldenring.exe`.
@@ -303,56 +297,6 @@ fn log_line(args: fmt::Arguments<'_>) {
     let _ = writeln!(file, "[{seq:06} +{tick}ms] {args}");
 }
 
-fn game_base() -> Option<usize> {
-    let base = unsafe { GetModuleHandleA(std::ptr::null()) } as usize;
-    (base != 0).then_some(base)
-}
-
-unsafe fn read_usize(addr: usize) -> Option<usize> {
-    let mut value = 0usize;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS_PSEUDO_HANDLE,
-            addr as *const c_void,
-            &mut value as *mut usize as *mut c_void,
-            std::mem::size_of::<usize>(),
-            &mut read,
-        )
-    };
-    (ok != 0 && read == std::mem::size_of::<usize>()).then_some(value)
-}
-
-unsafe fn read_i32(addr: usize) -> Option<i32> {
-    let mut value = 0i32;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS_PSEUDO_HANDLE,
-            addr as *const c_void,
-            &mut value as *mut i32 as *mut c_void,
-            std::mem::size_of::<i32>(),
-            &mut read,
-        )
-    };
-    (ok != 0 && read == std::mem::size_of::<i32>()).then_some(value)
-}
-
-unsafe fn read_u8(addr: usize) -> Option<u8> {
-    let mut value = 0u8;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS_PSEUDO_HANDLE,
-            addr as *const c_void,
-            &mut value as *mut u8 as *mut c_void,
-            1,
-            &mut read,
-        )
-    };
-    (ok != 0 && read == 1).then_some(value)
-}
-
 /// Dump a window of qwords from the MoveMapStep header (own process, guarded reads). Why: load2's
 /// MoveMapStep Update (0x140b01000) stops being ticked by the FD4 scheduler after ~6 ticks while
 /// load1 ticks it ~145x to completion (bd load2-real-blocker-movemapstep-child-advancer-tick-never-runs).
@@ -364,7 +308,7 @@ fn mms_header_window(a: usize) -> String {
     let mut s = String::from("mmshdr[");
     let mut off = 0usize;
     while off <= 0x58 {
-        match unsafe { read_usize(a + off) } {
+        match unsafe { safe_read_usize(a + off) } {
             Some(v) => s.push_str(&format!("+{off:x}=0x{v:x} ")),
             None => s.push_str(&format!("+{off:x}=? ")),
         }
@@ -372,7 +316,7 @@ fn mms_header_window(a: usize) -> String {
     }
     // child ezstep base region (mms+0x108) + the finalize substate byte (+0x12a) neighbourhood
     for off in [0x100usize, 0x108, 0x110, 0x118, 0x128] {
-        match unsafe { read_usize(a + off) } {
+        match unsafe { safe_read_usize(a + off) } {
             Some(v) => s.push_str(&format!("+{off:x}=0x{v:x} ")),
             None => s.push_str(&format!("+{off:x}=? ")),
         }
@@ -387,15 +331,16 @@ fn mms_header_window(a: usize) -> String {
 /// a healthy walk 0->9 logs every transition. rcx (`a`) = MoveMapStep.
 unsafe extern "system" fn hook_finalize_advancer(a: usize, b: usize, c: usize, d: usize) -> usize {
     let calls = FIN_ADVANCER_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
-    let fin_before = unsafe { read_u8(a + MOVEMAPSTEP_FINALIZE_12A_OFFSET) }.map_or(-1, i32::from);
-    let menu = game_base().and_then(|base| unsafe {
-        read_usize(er_game_base::mem::game_data_addr(
+    let fin_before =
+        unsafe { safe_read_u8(a + MOVEMAPSTEP_FINALIZE_12A_OFFSET) }.map_or(-1, i32::from);
+    let menu = game_module_base().ok().and_then(|base| unsafe {
+        safe_read_usize(er_game_base::mem::game_data_addr(
             base,
             CS_MENU_MAN_GLOBAL_RVA,
             "CS_MENU_MAN_GLOBAL_RVA",
         ))
     });
-    let menu_data = menu.and_then(|m| unsafe { read_usize(m + CS_MENU_MAN_MENU_DATA_OFFSET) });
+    let menu_data = menu.and_then(|m| unsafe { safe_read_usize(m + CS_MENU_MAN_MENU_DATA_OFFSET) });
     // NOTE: the rt5d/save-flag drive was removed (bd correction-rt5d-drive-tears-down-load2). Driving
     // menuData+0x5d=1 (+ clearing saveRequested/0xb73) did complete load2's finalize 0..9, but that
     // TORE the player down (post-completion: present=False, havok=None, mms=-1 at ~60fps = a player-less
@@ -409,12 +354,13 @@ unsafe extern "system" fn hook_finalize_advancer(a: usize, b: usize, c: usize, d
         &COMPLETION_SEEN_MMS,
     );
     let ret = unsafe { call_original(&ORIG_FINALIZE_ADVANCER, a, b, c, d) };
-    let fin_after = unsafe { read_u8(a + MOVEMAPSTEP_FINALIZE_12A_OFFSET) }.map_or(-1, i32::from);
+    let fin_after =
+        unsafe { safe_read_u8(a + MOVEMAPSTEP_FINALIZE_12A_OFFSET) }.map_or(-1, i32::from);
     let m5d = menu_data
-        .and_then(|md| unsafe { read_u8(md + MENU_DATA_RT5D_OFFSET) })
+        .and_then(|md| unsafe { safe_read_u8(md + MENU_DATA_RT5D_OFFSET) })
         .map_or(-1, i32::from);
     let m5e = menu_data
-        .and_then(|md| unsafe { read_u8(md + MENU_DATA_ENDING_5E_OFFSET) })
+        .and_then(|md| unsafe { safe_read_u8(md + MENU_DATA_ENDING_5E_OFFSET) })
         .map_or(-1, i32::from);
     let last = LAST_FIN12A.swap(fin_after, Ordering::SeqCst);
     // Log every advancer tick with the mms header window. load2's Update ticks only ~6x before the FD4
@@ -437,8 +383,8 @@ unsafe extern "system" fn hook_finalize_advancer(a: usize, b: usize, c: usize, d
 unsafe extern "system" fn hook_child_teardown(a: usize, b: usize, c: usize, d: usize) -> usize {
     let n = CHILD_TEARDOWN_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
     let mms = a.wrapping_sub(MOVEMAPSTEP_CHILD_EZSTEP_OFFSET);
-    let st = unsafe { read_i32(mms + MOVEMAPSTEP_STATE_48_OFFSET) }.unwrap_or(-999);
-    let fin = unsafe { read_u8(mms + MOVEMAPSTEP_FINALIZE_12A_OFFSET) }.map_or(-1, i32::from);
+    let st = unsafe { safe_read_i32(mms + MOVEMAPSTEP_STATE_48_OFFSET) }.unwrap_or(-999);
+    let fin = unsafe { safe_read_u8(mms + MOVEMAPSTEP_FINALIZE_12A_OFFSET) }.map_or(-1, i32::from);
     log_line(format_args!(
         "child_teardown call#{n} child_base=0x{a:x} mms=0x{mms:x} state={st} field25={fin} {}",
         snapshot()
@@ -447,11 +393,11 @@ unsafe extern "system" fn hook_child_teardown(a: usize, b: usize, c: usize, d: u
 }
 
 fn snapshot() -> String {
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         return "base=<unresolved>".to_owned();
     };
     let gm = unsafe {
-        read_usize(er_game_base::mem::game_data_addr(
+        safe_read_usize(er_game_base::mem::game_data_addr(
             base,
             GAME_MAN_SINGLETON_RVA,
             "GAME_MAN_SINGLETON_RVA",
@@ -459,7 +405,7 @@ fn snapshot() -> String {
     }
     .unwrap_or(0);
     let gdm = unsafe {
-        read_usize(er_game_base::mem::game_data_addr(
+        safe_read_usize(er_game_base::mem::game_data_addr(
             base,
             GAME_DATA_MAN_GLOBAL_RVA,
             "GAME_DATA_MAN_GLOBAL_RVA",
@@ -467,7 +413,7 @@ fn snapshot() -> String {
     }
     .unwrap_or(0);
     // Through the build gate, then checked for zero. `game_data_addr` answers 0 when the running
-    // build is not 2.7.2.0, and `read_usize(0)` fails the same way a genuinely null global
+    // build is not 2.7.2.0, and `safe_read_usize(0)` fails the same way a genuinely null global
     // reads -- so without this branch a refusal and "nothing is mounted" print identically, which
     // is the confident-false-negative this whole migration keeps producing.
     let mounted_addr = er_game_base::mem::game_data_addr(
@@ -478,31 +424,32 @@ fn snapshot() -> String {
     let mounted = if mounted_addr == 0 {
         None
     } else {
-        Some(unsafe { read_usize(mounted_addr) })
+        Some(unsafe { safe_read_usize(mounted_addr) })
     };
 
-    let b78 = unsafe { read_i32(gm + GAME_MAN_REQUESTED_SLOT_B78_OFFSET) };
-    let b80 = unsafe { read_i32(gm + GAME_MAN_SAVE_STATE_B80_OFFSET) };
-    let ac0 = unsafe { read_i32(gm + GAME_MAN_SAVE_SLOT_AC0_OFFSET) };
-    let c30 = unsafe { read_i32(gm + GAME_MAN_STAY_IN_MULTIPLAY_AREA_BLOCK_ID_C30_OFFSET) };
+    let b78 = unsafe { safe_read_i32(gm + GAME_MAN_REQUESTED_SLOT_B78_OFFSET) };
+    let b80 = unsafe { safe_read_i32(gm + GAME_MAN_SAVE_STATE_B80_OFFSET) };
+    let ac0 = unsafe { safe_read_i32(gm + GAME_MAN_SAVE_SLOT_AC0_OFFSET) };
+    let c30 = unsafe { safe_read_i32(gm + GAME_MAN_STAY_IN_MULTIPLAY_AREA_BLOCK_ID_C30_OFFSET) };
     // A count of characters, kept as `Option` and printed in decimal. `.unwrap_or(0)` was wrong
     // twice over: 0 is the value the two gates below test for, so an unreadable read printed as
     // "the path is empty" -- the reading that makes both gates look open.
-    let path_len = unsafe { read_usize(gm + GAME_MAN_FILE_PATH_STRING_LEN_DF0_OFFSET) };
-    let pgd = unsafe { read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) }.unwrap_or(0);
+    let path_len = unsafe { safe_read_usize(gm + GAME_MAN_FILE_PATH_STRING_LEN_DF0_OFFSET) };
+    let pgd =
+        unsafe { safe_read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) }.unwrap_or(0);
 
     // Load-submit gate fields (see the *_SUBMIT_GATE_* consts): diff load1 vs load2 to find the gate
     // that keeps load2's combined_load submit bailing so the world load never completes.
-    let g_cb1 = unsafe { read_u8(gm + GAME_MAN_SUBMIT_GATE_CB1_OFFSET) };
-    let g_cb2 = unsafe { read_u8(gm + GAME_MAN_SUBMIT_GATE_CB2_OFFSET) };
-    let g_bca = unsafe { read_u8(gm + GAME_MAN_EVENT_WORLD_TYPE_BCA_OFFSET) };
-    let g_b5e = unsafe { read_u8(gm + GAME_MAN_SUBMIT_GATE_B5E_OFFSET) };
+    let g_cb1 = unsafe { safe_read_u8(gm + GAME_MAN_SUBMIT_GATE_CB1_OFFSET) };
+    let g_cb2 = unsafe { safe_read_u8(gm + GAME_MAN_SUBMIT_GATE_CB2_OFFSET) };
+    let g_bca = unsafe { safe_read_u8(gm + GAME_MAN_EVENT_WORLD_TYPE_BCA_OFFSET) };
+    let g_b5e = unsafe { safe_read_u8(gm + GAME_MAN_SUBMIT_GATE_B5E_OFFSET) };
     // Through the build gate: `SAVE_DATA_SUBSYSTEM_GATE_RVA` moved +0x4070 on 1.17, and again on
     // 2.7.2.0. Read raw on another build, this line prints an unrelated global as the submit gate --
     // and the whole point of the line is to diff load1 against load2 to find the gate that is
     // holding, which a wrong-but-plausible value makes actively misleading.
     let g_glob = unsafe {
-        read_usize(er_game_base::mem::game_data_addr(
+        safe_read_usize(er_game_base::mem::game_data_addr(
             base,
             SUBMIT_GATE_GLOBAL_RVA,
             "SAVE_DATA_SUBSYSTEM_GATE_RVA",
@@ -1023,7 +970,7 @@ fn install_hooks() {
     log_line(format_args!(
         "er-reload-trace attach: trampoline/log-only build; no input, save redirect, autoload, game task, or game-state writes"
     ));
-    let Some(base) = game_base() else {
+    let Ok(base) = game_module_base() else {
         log_line(format_args!("install abort: game module base unresolved"));
         return;
     };

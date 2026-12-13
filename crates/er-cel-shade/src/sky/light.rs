@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use er_game_base::game_build::{describe_build, is_supported_build};
-use er_game_base::mem::{game_module_base, read_bytes};
+use er_game_base::mem::{game_module_base, read_bytes, safe_read_u32};
 use er_hook::{MH_ApplyQueued, MH_Initialize, MH_STATUS, MhHook};
 
 use super::sun::{Holds, Sun, SunSeen, Want};
@@ -238,7 +238,8 @@ fn after_update() {
         tone_maps(environment, &sun, holds, &mut seen);
         ray_tracing(environment, &sun, holds, &mut seen);
     }
-    for (addr, bits) in holds.end(read_u32) {
+    // SAFETY: a fault-tolerant read.
+    for (addr, bits) in holds.end(|addr| unsafe { safe_read_u32(addr) }) {
         // SAFETY: `end` returns only fields it just read back as holding the section's own write.
         unsafe { store(addr, bits) };
     }
@@ -282,7 +283,8 @@ fn tone_maps(environment: usize, sun: &Sun, holds: &mut Holds, seen: &mut SunSee
         let Some(at) = field(instance, &TONE_TABLE, EXPOSURE, 4) else {
             continue;
         };
-        let Some(now) = read_u32(at) else {
+        // SAFETY: a fault-tolerant read.
+        let Some(now) = (unsafe { safe_read_u32(at) }) else {
             continue;
         };
         if first {
@@ -296,10 +298,12 @@ fn tone_maps(environment: usize, sun: &Sun, holds: &mut Holds, seen: &mut SunSee
 fn ray_tracing(environment: usize, sun: &Sun, holds: &mut Holds, seen: &mut SunSeen) {
     let mut first = true;
     for (_, instance) in instances(environment, &RAY_TRACING) {
+        // SAFETY: fault-tolerant reads.
         let cone = field(instance, &RT_TABLE, SHADOW_CONE, 4)
-            .and_then(|at| read_u32(at).map(|now| (at, now)));
+            .and_then(|at| unsafe { safe_read_u32(at) }.map(|now| (at, now)));
+        // SAFETY: fault-tolerant reads.
         let rays = field(instance, &RT_TABLE, SHADOW_RAYS, 4)
-            .and_then(|at| read_u32(at).map(|now| (at, now)));
+            .and_then(|at| unsafe { safe_read_u32(at) }.map(|now| (at, now)));
         if first {
             first = false;
             if let Some((at, now)) = cone {
@@ -409,10 +413,6 @@ fn read_array<const N: usize>(addr: usize) -> Option<[u8; N]> {
 
 fn read_usize(addr: usize) -> Option<usize> {
     read_array::<8>(addr).map(usize::from_le_bytes)
-}
-
-fn read_u32(addr: usize) -> Option<u32> {
-    read_array::<4>(addr).map(u32::from_le_bytes)
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {

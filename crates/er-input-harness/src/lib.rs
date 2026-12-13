@@ -77,7 +77,7 @@ fn resolve_base() -> usize {
     if cached != 0 {
         return cached;
     }
-    let base = game_mem::game_base().unwrap_or(0);
+    let base = er_game_base::mem::game_module_base().unwrap_or(0);
     if base != 0 {
         GAME_BASE.store(base, Ordering::SeqCst);
     }

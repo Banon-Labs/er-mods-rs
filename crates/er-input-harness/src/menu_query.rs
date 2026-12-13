@@ -37,8 +37,9 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use er_game_base::mem::game_rva_named;
 use er_hook::{UnionFn, register_union_hook_runtime_derived};
 
+use er_game_base::mem::safe_read_usize;
+
 use crate::log::harness_log;
-use crate::win32::read_usize;
 
 /// 2.7.2.0 rvas of the two candidates for 1.16.2's `FUN_14075d970`.
 ///
@@ -86,7 +87,8 @@ fn note_code(code: u32) {
 
 fn query(orig: &AtomicUsize, hits: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) -> usize {
     hits.fetch_add(1, Ordering::Relaxed);
-    let code = unsafe { read_usize(b + FUNC_CODE_OFFSET) }.map_or(NO_FORCED_CODE, |v| v as u32);
+    let code =
+        unsafe { safe_read_usize(b + FUNC_CODE_OFFSET) }.map_or(NO_FORCED_CODE, |v| v as u32);
     note_code(code);
     if code != NO_FORCED_CODE && code == FORCED_CODE.load(Ordering::Relaxed) {
         // Answer, do not skip. Returning 1 is the same value the original returns for a held

@@ -15,6 +15,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(windows)]
+use er_game_base::mem::{safe_read_u8, safe_read_u16, safe_read_u32, safe_read_usize};
+
 mod hang;
 // Only the Windows fault path calls into it; on the host only its tests do.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -2334,70 +2337,6 @@ fn read_module_base_name(entry: usize) -> String {
         }
     }
     String::from_utf16_lossy(&units)
-}
-
-#[cfg(windows)]
-pub(crate) unsafe fn safe_read_usize(addr: usize) -> Option<usize> {
-    let mut out = 0usize;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS,
-            addr as *const c_void,
-            (&mut out as *mut usize).cast(),
-            std::mem::size_of::<usize>(),
-            &mut read,
-        )
-    };
-    (ok != 0 && read == std::mem::size_of::<usize>()).then_some(out)
-}
-
-#[cfg(windows)]
-pub(crate) unsafe fn safe_read_u32(addr: usize) -> Option<u32> {
-    let mut out = 0u32;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS,
-            addr as *const c_void,
-            (&mut out as *mut u32).cast(),
-            std::mem::size_of::<u32>(),
-            &mut read,
-        )
-    };
-    (ok != 0 && read == std::mem::size_of::<u32>()).then_some(out)
-}
-
-#[cfg(windows)]
-unsafe fn safe_read_u8(addr: usize) -> Option<u8> {
-    let mut out = 0u8;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS,
-            addr as *const c_void,
-            (&mut out as *mut u8).cast(),
-            std::mem::size_of::<u8>(),
-            &mut read,
-        )
-    };
-    (ok != 0 && read == std::mem::size_of::<u8>()).then_some(out)
-}
-
-#[cfg(windows)]
-unsafe fn safe_read_u16(addr: usize) -> Option<u16> {
-    let mut out = 0u16;
-    let mut read = 0usize;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS,
-            addr as *const c_void,
-            (&mut out as *mut u16).cast(),
-            std::mem::size_of::<u16>(),
-            &mut read,
-        )
-    };
-    (ok != 0 && read == std::mem::size_of::<u16>()).then_some(out)
 }
 
 #[cfg(test)]

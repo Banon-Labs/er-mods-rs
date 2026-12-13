@@ -51,9 +51,10 @@ use crate::module_tag;
 use crate::{CONTEXT_RIP_OFFSET, CONTEXT_RSP_OFFSET};
 #[cfg(windows)]
 use crate::{
-    MIN_VALID_PTR, append_log, config, loaded_modules, ms_since_install, path_for, safe_read_u32,
-    safe_read_usize, utc_timestamp,
+    MIN_VALID_PTR, append_log, config, loaded_modules, ms_since_install, path_for, utc_timestamp,
 };
+#[cfg(windows)]
+use er_game_base::mem::{safe_read_u32, safe_read_usize};
 
 /// `eldenring.exe` 2.7.2.0: the dword `MainUpdate` (`0x140ded8d0`) increments once per main-loop
 /// frame, at `0x140ded8f4` -- `INC dword ptr [0x143d8c71c]`. Image base is `0x140000000`, so the

@@ -258,14 +258,16 @@ pub fn menu_scroll_reader_state() -> (usize, i32, u32) {
 unsafe extern "system" fn menu_scroll_reader_hook(this: usize) -> i32 {
     MENU_SCROLL_READER_CALLS.fetch_add(1, Ordering::Relaxed);
     if this >= HEAP_LO
-        && let Some(device) = unsafe { crate::win32::read_usize(this + 0x10) }
+        && let Some(device) = unsafe { er_game_base::mem::safe_read_usize(this + 0x10) }
         && device >= HEAP_LO
     {
         MENU_PAD_DEVICE_SEEN.store(device, Ordering::Relaxed);
-        if let Some(state) = unsafe { crate::win32::read_usize(device + PAD_MENU_STATE_78_OFFSET) }
+        if let Some(state) =
+            unsafe { er_game_base::mem::safe_read_usize(device + PAD_MENU_STATE_78_OFFSET) }
             && state >= HEAP_LO
-            && let Some(raw) =
-                unsafe { crate::win32::read_usize(state + PAD_MENU_SCROLL_AXIS_28_OFFSET) }
+            && let Some(raw) = unsafe {
+                er_game_base::mem::safe_read_usize(state + PAD_MENU_SCROLL_AXIS_28_OFFSET)
+            }
         {
             MENU_AXIS_RAW_SEEN.store(raw as u32, Ordering::Relaxed);
         }
@@ -333,7 +335,7 @@ pub fn sample_pointer_correction(base: usize) {
         return;
     }
     let Some(ctx) = (unsafe {
-        crate::win32::read_usize(er_game_base::mem::game_data_addr(
+        er_game_base::mem::safe_read_usize(er_game_base::mem::game_data_addr(
             base,
             GX_DRAW_CONTEXT_GLOBAL_RVA,
             "GX_DRAW_CONTEXT_GLOBAL_RVA",
@@ -342,15 +344,20 @@ pub fn sample_pointer_correction(base: usize) {
     .filter(|c| *c >= HEAP_LO) else {
         return;
     };
-    let Some(inner) = (unsafe { crate::win32::read_usize(ctx + GX_CONTEXT_INNER_128_OFFSET) })
-        .filter(|i| *i >= HEAP_LO)
+    let Some(inner) =
+        (unsafe { er_game_base::mem::safe_read_usize(ctx + GX_CONTEXT_INNER_128_OFFSET) })
+            .filter(|i| *i >= HEAP_LO)
     else {
         return;
     };
-    if let Some(x) = unsafe { crate::win32::read_usize(inner + GX_CORRECTION_X_110_OFFSET) } {
+    if let Some(x) =
+        unsafe { er_game_base::mem::safe_read_usize(inner + GX_CORRECTION_X_110_OFFSET) }
+    {
         GX_CORRECTION_X.store(x as u32, Ordering::Relaxed);
     }
-    if let Some(y) = unsafe { crate::win32::read_usize(inner + GX_CORRECTION_Y_114_OFFSET) } {
+    if let Some(y) =
+        unsafe { er_game_base::mem::safe_read_usize(inner + GX_CORRECTION_Y_114_OFFSET) }
+    {
         GX_CORRECTION_Y.store(y as u32, Ordering::Relaxed);
     }
 }
@@ -364,15 +371,20 @@ pub fn sample_menu_pointer() {
     if device < HEAP_LO {
         return;
     }
-    let Some(state) = (unsafe { crate::win32::read_usize(device + PAD_MENU_STATE_78_OFFSET) })
-        .filter(|s| *s >= HEAP_LO)
+    let Some(state) =
+        (unsafe { er_game_base::mem::safe_read_usize(device + PAD_MENU_STATE_78_OFFSET) })
+            .filter(|s| *s >= HEAP_LO)
     else {
         return;
     };
-    if let Some(x) = unsafe { crate::win32::read_usize(state + PAD_MENU_POINTER_X_20_OFFSET) } {
+    if let Some(x) =
+        unsafe { er_game_base::mem::safe_read_usize(state + PAD_MENU_POINTER_X_20_OFFSET) }
+    {
         MENU_POINTER_SEEN.store(x as u32, Ordering::Relaxed);
     }
-    if let Some(y) = unsafe { crate::win32::read_usize(state + PAD_MENU_POINTER_Y_24_OFFSET) } {
+    if let Some(y) =
+        unsafe { er_game_base::mem::safe_read_usize(state + PAD_MENU_POINTER_Y_24_OFFSET) }
+    {
         MENU_POINTER_SEEN_Y.store(y as u32, Ordering::Relaxed);
     }
 }
@@ -433,8 +445,9 @@ pub fn write_menu_pointer(x: i32, y: i32) -> bool {
     if device < HEAP_LO {
         return false;
     }
-    let Some(state) = (unsafe { crate::win32::read_usize(device + PAD_MENU_STATE_78_OFFSET) })
-        .filter(|s| *s >= HEAP_LO)
+    let Some(state) =
+        (unsafe { er_game_base::mem::safe_read_usize(device + PAD_MENU_STATE_78_OFFSET) })
+            .filter(|s| *s >= HEAP_LO)
     else {
         return false;
     };
@@ -547,7 +560,7 @@ pub unsafe fn stamp_vk_direct(base: usize, id: u32, val: u8) {
         if p < HEAP_LO {
             None
         } else {
-            unsafe { crate::win32::read_usize(p) }
+            unsafe { er_game_base::mem::safe_read_usize(p) }
         }
     };
     let off = VK_ARRAY_88_OFFSET + ((id - VK_ID_MIN) as usize) * 2;

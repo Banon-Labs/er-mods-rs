@@ -48,13 +48,19 @@ pub(crate) struct LiveMemory;
 
 impl GameMemory for LiveMemory {
     fn read_usize(&self, addr: usize) -> Option<usize> {
-        unsafe { crate::win32::read_usize(addr) }
+        unsafe { er_game_base::mem::safe_read_usize(addr) }
     }
     fn read_u32(&self, addr: usize) -> Option<u32> {
-        unsafe { crate::win32::read_u32(addr) }
+        unsafe { er_game_base::mem::safe_read_u32(addr) }
     }
+    /// `ReadProcessMemory` fails a read that would be partial, so a read answers all of `out` or
+    /// none of it.
     fn read_bytes(&self, addr: usize, out: &mut [u8]) -> usize {
-        unsafe { crate::win32::read_bytes(addr, out) }
+        if unsafe { er_game_base::mem::read_bytes(addr, out) } {
+            out.len()
+        } else {
+            0
+        }
     }
 }
 
