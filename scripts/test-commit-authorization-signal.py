@@ -242,6 +242,24 @@ def authorized_shapes(sb: Sandbox) -> None:
            reply_then(sb, AUTH, "toolu_a7", f"git -C {sb.repo.parent} -C {sb.repo.name} -c x.y=1 commit -m x"),
            "AUTHORIZED", None)
 
+    # A message of only authorization lines authorizes every action it names: the user pasted two
+    # `authorize <sha>` lines and an `authorize commit` line, and both guards refused.
+    shas = ("authorize e5ae004d6b028a6c08b0a616769cdb9c27b9a6f9\n"
+            "authorize b222f03e503b2bd922fb8885fd3b29c161cd193b\n")
+    expect("`authorize <sha>` lines with `authorize commit` authorize the commit",
+           reply_then(sb, f"{shas}\n{AUTH}", "toolu_m1"), "AUTHORIZED", None)
+    expect("`authorize commit` before the sha lines counts too",
+           reply_then(sb, f"{AUTH}\n{shas}", "toolu_m2"), "AUTHORIZED", None)
+    expect("the mixed message as one paste counts",
+           reply_then(sb, f'<pasted_content id="7f">\n{shas}\n{AUTH}\n</pasted_content id="7f">',
+                      "toolu_m3"), "AUTHORIZED", None)
+    expect("a lint under the mixed message is LIVE",
+           reply_then(sb, f"{shas}\n{AUTH}", "toolu_m4", LINT), "-", "LIVE")
+    expect("only `authorize <sha>` lines authorize no commit",
+           reply_then(sb, shas, "toolu_m5"), "DENIED", "DENIED", "not `authorize commit`")
+    expect("only `authorize <sha>` lines open no lint",
+           reply_then(sb, shas, "toolu_m6", LINT), "-", "DENIED")
+
     # Lints ride on a live authorization, and only on one.
     expect("a lint while the authorization is live is LIVE",
            reply_then(sb, AUTH, "toolu_l1", LINT), "-", "LIVE")
@@ -622,6 +640,20 @@ def not_the_phrase(sb: Sandbox) -> None:
                                "authorize", "authorize 0123abcd", f"{AUTH}\nand push", "commit"]):
         expect(f"altered or extra text denies: {reply.splitlines()[0][:30]!r}",
                reply_then(sb, reply, f"toolu_x{i}"), "DENIED", "DENIED")
+
+    sha = "authorize e5ae004d6b028a6c08b0a616769cdb9c27b9a6f9"
+    for i, reply in enumerate([
+            f"{sha}\n{AUTH}\nthanks",
+            f"please\n{sha}\n{AUTH}",
+            f"{sha}\n{AUTH} please",
+            f"{sha} and\n{AUTH}",
+            f"{sha}\nauthorize commits",
+            f'go\n<pasted_content id="a">\n{sha}\n{AUTH}\n</pasted_content id="a">',
+            f'<pasted_content id="a">\n{sha}\n{AUTH}\n</pasted_content id="b">']):
+        expect(f"a mixed message with other text denies: {i}",
+               reply_then(sb, reply, f"toolu_xm{i}"), "DENIED", "DENIED")
+        expect(f"a mixed message with other text opens no lint: {i}",
+               reply_then(sb, reply, f"toolu_xl{i}", LINT), "-", "DENIED")
 
     c = Chain()
     c.human("go on")

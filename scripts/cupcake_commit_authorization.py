@@ -14,6 +14,10 @@ So there are two questions, and one authorization answers both:
 
 * A commit is allowed only when the last message the user typed is exactly `authorize commit`, and
   that message has not already paid for a commit that landed. One message buys one landed commit.
+  "Exactly" means every non-blank line of the message is an authorization phrase and one is
+  `authorize commit`; the others may be `authorize <sha>` lines, which the push reader spends
+  (`cupcake_push_authorization.authorization_lines`, user directive: "accept messages that only
+  contain authorization messages"). Any other text authorizes nothing.
 * A lint or formatter run is allowed only while such a message is live: the last message the user
   typed is `authorize commit` and no commit it paid for has landed. That is "just about to commit".
   Lint runs do not spend it.
@@ -663,7 +667,7 @@ def decide(event: dict) -> tuple[str, str, str] | None:
     except (Refused, shared.Refused) as r:
         return commit_denied, "DENIED", str(r)
 
-    if text.strip() != AUTH_PHRASE:
+    if not shared.authorizes_commit(text):
         return commit_denied, "DENIED", not_phrase_reason(chain)
 
     previous = live_reason(message_uuid, chain, index)
