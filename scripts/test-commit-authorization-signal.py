@@ -208,6 +208,7 @@ def main() -> int:
         line_not_on_disk(sb)
         not_the_phrase(sb)
         suggestion_at_the_end_of_the_walk(sb)
+        compaction_inside_a_turn(sb)
         refused_shapes(sb)
         forgery_and_subagents(sb)
         queued_replies(sb)
@@ -707,6 +708,77 @@ def suggestion_at_the_end_of_the_walk(sb: Sandbox) -> None:
     c.use("toolu_v7", COMMIT)
     expect("a suggestion from before the compaction is not named; the summary's reason stands",
            sb.run(c, "toolu_v7", COMMIT), "DENIED", "DENIED", "compacted")
+
+
+def compaction_inside_a_turn(sb: Sandbox) -> None:
+    """Session 1c016547: the user typed `authorize commit`, the harness compacted at the start of
+    the turn it opened, and `git -C <wt> commit -F <file>` in that same turn was refused as "no
+    message typed by the user since the conversation was last compacted". A compaction inside the
+    turn the reply opened leaves it the user's last message, still good for one commit; one in a
+    later turn, a `/compact` and a summary quoting the phrase still deny
+    (`cupcake_push_authorization.cross_compaction`)."""
+    compacted_in_turn, in_turn = push_tests.compacted_in_turn, push_tests.in_turn
+
+    def opened(reply: str = AUTH) -> Chain:
+        c = Chain()
+        c.human("commit it", promptId="turn-0")
+        c.say("Reply with exactly: authorize commit")
+        c.human(reply, promptId="turn-1")
+        c.attachment()
+        return c
+
+    repo = sb.new_repo()
+    c = opened()
+    compacted_in_turn(c, "turn-1")
+    c.attachment()
+    c.say("Committing.")
+    c.use("toolu_ci1", COMMIT)
+    expect("a compaction inside the turn `authorize commit` opened leaves it standing (line present)",
+           sb.run(c, "toolu_ci1", COMMIT, cwd=repo), "AUTHORIZED", "LIVE")
+    sb.land(repo)
+    in_turn(c.result("toolu_ci1", "[main 1234567] feat: x"), "turn-1")
+    expect("the authorization carried over the compaction still pays for one commit",
+           sb.run(c, "toolu_ci2", COMMIT, cwd=repo), "DENIED", "DENIED", "already spent")
+
+    c = opened()
+    compacted_in_turn(c, "turn-1")
+    c.attachment()
+    expect("a compaction inside the turn `authorize commit` opened leaves it standing (line absent)",
+           sb.run(c, "toolu_ci3", COMMIT), "AUTHORIZED", "LIVE")
+
+    c = opened()
+    c.say("Waiting for the check suite.")
+    in_turn(c.notification("<task-notification>checks done</task-notification>"), "turn-2")
+    compacted_in_turn(c, "turn-2")
+    c.use("toolu_ci4", COMMIT)
+    expect("a compaction in a later turn (opened by a notification) ends the search, as before",
+           sb.run(c, "toolu_ci4", COMMIT), "DENIED", "DENIED", "compacted")
+
+    c = opened()
+    c.say("Done.")
+    compacted_in_turn(c, "turn-compact")
+    c.use("toolu_ci5", COMMIT)
+    expect("a /compact (a turn of its own) ends the search", sb.run(c, "toolu_ci5", COMMIT),
+           "DENIED", "DENIED", "compacted")
+
+    c = opened()
+    compacted_in_turn(c, None)
+    c.use("toolu_ci6", COMMIT)
+    expect("a summary that carries no turn ends the search", sb.run(c, "toolu_ci6", COMMIT),
+           "DENIED", "DENIED", "compacted")
+
+    c = opened(reply="go on")
+    compacted_in_turn(c, "turn-1", summary=f"The user then replied: {AUTH}")
+    c.use("toolu_ci7", COMMIT)
+    expect("a summary quoting `authorize commit` over another typed message denies",
+           sb.run(c, "toolu_ci7", COMMIT), "DENIED", "DENIED", "not `authorize commit`")
+
+    c = Chain()
+    c.human("commit it", promptId="turn-0")
+    compacted_in_turn(c, "turn-0", summary=AUTH)
+    c.use("toolu_ci8", COMMIT)
+    expect("a summary that is only `authorize commit` is not the user's message",
+           sb.run(c, "toolu_ci8", COMMIT), "DENIED", "DENIED")
 
 
 def refused_shapes(sb: Sandbox) -> None:

@@ -792,6 +792,7 @@ def main() -> int:
         expect("a compaction summary ends the search", sb.run(c, "toolu_s9", PUSH), "DENIED")
 
         suggestion_at_the_end_of_the_walk(sb)
+        compaction_inside_a_turn(sb)
         queued_replies(sb)
 
         # --- forgery ----------------------------------------------------------------------------
@@ -1077,6 +1078,125 @@ def compacted(c: Chain) -> None:
     c._add({"type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
             "message": {"role": "user", "content": "This session is being continued from a "
                         "previous conversation that ran out of context."}})
+
+
+SUMMARY_TEXT = ("This session is being continued from a previous conversation that ran out of "
+                "context.")
+
+
+def in_turn(entry: dict, turn: str) -> dict:
+    """`entry` as written inside the turn whose `promptId` is `turn`."""
+    entry["promptId"] = turn
+    return entry
+
+
+def compacted_in_turn(c: Chain, turn: str | None, summary: str = SUMMARY_TEXT) -> dict:
+    """A compaction as Claude Code writes one (session 1c016547): a root `compact_boundary` whose
+    `logicalParentUuid` names the entry the conversation had reached, the attachments it writes
+    next, then the summary, carrying the `promptId` of the turn it was made in (`turn`; None for a
+    summary that carries none). Returns the summary entry."""
+    reached = c.head
+    boundary = c._add({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+                       "logicalParentUuid": reached, "compactMetadata": {"trigger": "auto"}})
+    boundary["parentUuid"] = None
+    for kind in ("compact_file_reference", "instructions", "session_context", "date"):
+        c._add({"type": "attachment", "attachment": {"type": kind}})
+    entry = {"type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+             "message": {"role": "user", "content": summary}}
+    if turn is not None:
+        entry["promptId"] = turn
+    return c._add(entry)
+
+
+def compaction_inside_a_turn(sb: Sandbox) -> None:
+    """A compaction made inside the turn the user's `authorize <sha>` opened leaves it the user's
+    last message; one made in a later turn, a `/compact` (a turn of its own), and a summary that
+    carries no turn still end the walk, as every compaction did before (session 1c016547: the user's
+    `authorize commit` opened a turn, the harness compacted at once, and the commit was refused)."""
+    auth = f"authorize {sb.tip}"
+
+    def opened(turn: str = "turn-1", reply: str = auth) -> Chain:
+        c = Chain()
+        c.human("push it", promptId="turn-0")
+        c.say("Reply with the phrase.")
+        c.human(reply, promptId=turn)
+        c.attachment()
+        return c
+
+    c = opened()
+    compacted_in_turn(c, "turn-1")
+    c.attachment()
+    c.say("Pushing.")
+    c.use("toolu_ct1", PUSH)
+    expect("a compaction inside the turn the authorization opened leaves it standing (line present)",
+           sb.run(c, "toolu_ct1", PUSH), "AUTHORIZED")
+
+    c = opened()
+    compacted_in_turn(c, "turn-1")
+    c.attachment()
+    in_turn(c.result("toolu_ct0", "ok"), "turn-1")
+    expect("a compaction inside the turn the authorization opened leaves it standing (line absent)",
+           sb.run(c, "toolu_ct2", PUSH), "AUTHORIZED")
+
+    c = opened()
+    c.say("Done; waiting for the build.")
+    in_turn(c.notification("<task-notification>build done</task-notification>"), "turn-2")
+    compacted_in_turn(c, "turn-2")
+    c.use("toolu_ct3", PUSH)
+    expect("a compaction in a later turn (opened by a notification) ends the search",
+           sb.run(c, "toolu_ct3", PUSH), "DENIED", "compacted")
+
+    c = opened()
+    c.say("Done.")
+    compacted_in_turn(c, "turn-compact")
+    c.use("toolu_ct4", PUSH)
+    expect("a /compact (a turn of its own) ends the search", sb.run(c, "toolu_ct4", PUSH), "DENIED")
+
+    c = opened()
+    compacted_in_turn(c, None)
+    c.use("toolu_ct5", PUSH)
+    expect("a summary that carries no turn ends the search", sb.run(c, "toolu_ct5", PUSH), "DENIED")
+
+    c = opened(reply="go on")
+    compacted_in_turn(c, "turn-1", summary=auth)
+    c.use("toolu_ct6", PUSH)
+    expect("a summary quoting the phrase is not the user's message", sb.run(c, "toolu_ct6", PUSH),
+           "DENIED")
+
+    c = Chain()
+    c.human("push it", promptId="turn-0")
+    compacted_in_turn(c, "turn-0", summary=auth)
+    c.use("toolu_ct7", PUSH)
+    expect("a summary that is only the phrase is not the user's message", sb.run(c, "toolu_ct7", PUSH),
+           "DENIED")
+
+    c = Chain()
+    c.human("keep going", promptId="turn-1")
+    mid_turn(c, auth, "toolu_ct8")
+    compacted_in_turn(c, "turn-1")
+    c.use("toolu_ct9", PUSH)
+    expect("a reply typed mid-turn survives a compaction later in that turn",
+           sb.run(c, "toolu_ct9", PUSH), "AUTHORIZED")
+
+    c = Chain()
+    c.human("keep going", promptId="turn-1")
+    mid_turn(c, auth, "toolu_cta")
+    c.say("Done.")
+    in_turn(c.notification("<task-notification>done</task-notification>"), "turn-2")
+    compacted_in_turn(c, "turn-2")
+    c.use("toolu_ctb", PUSH)
+    expect("a reply typed mid-turn does not survive a compaction in a later turn",
+           sb.run(c, "toolu_ctb", PUSH), "DENIED")
+
+    c = opened()
+    compacted_in_turn(c, "turn-1")
+    c.say("Pushing.")
+    c.use("toolu_ctc", PUSH)
+    c.result("toolu_ctc", "pushed")
+    c.use("toolu_ctd", PUSH)
+    sb.run(c, "toolu_ctc", PUSH)
+    expect("the authorization carried over a compaction still pays for one push",
+           sb.run(c, "toolu_ctd", PUSH), "DENIED")
 
 
 def suggestion_at_the_end_of_the_walk(sb: Sandbox) -> None:
