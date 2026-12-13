@@ -39,9 +39,10 @@ use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use er_dinput_suppress_core::{GUID_SYS_KEYBOARD, GUID_SYS_MOUSE, get_device_state_address};
 use er_hook::{HookRoute, MH_STATUS, UnionFn, register_shared_hook_with_budget};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows::core::{GUID, PCSTR, s};
+use windows::core::{PCSTR, s};
 
 use crate::attribution::{Frames, MAX_FRAMES, RawTally};
 use crate::census::{InputId, Surface};
@@ -71,36 +72,6 @@ const MOUSE_STATE_BYTES: [usize; 2] = [16, 20];
 /// key only works inside a menu. One in sixteen finds that within a second of it happening and
 /// costs the game essentially nothing for the rest of the session.
 const POST_REPORT_ATTRIBUTION_DIVISOR: u64 = 16;
-
-const DIRECTINPUT_VERSION: u32 = 0x0800;
-const VTBL_RELEASE: usize = 2;
-const VTBL_CREATE_DEVICE: usize = 3;
-const VTBL_GET_DEVICE_STATE: usize = 9;
-
-const IID_IDIRECTINPUT8W: GUID = GUID::from_values(
-    0xbf798031,
-    0x483a,
-    0x4da2,
-    [0xaa, 0x99, 0x5d, 0x64, 0xed, 0x36, 0x97, 0x00],
-);
-const GUID_SYS_KEYBOARD: GUID = GUID::from_values(
-    0x6F1D2B61,
-    0xD5A0,
-    0x11CF,
-    [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
-);
-const GUID_SYS_MOUSE: GUID = GUID::from_values(
-    0x6F1D2B60,
-    0xD5A0,
-    0x11CF,
-    [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
-);
-
-type RawObj = *mut *const usize;
-type DInput8CreateFn =
-    unsafe extern "system" fn(usize, u32, *const GUID, *mut RawObj, usize) -> i32;
-type CreateDeviceFn = unsafe extern "system" fn(RawObj, *const GUID, *mut RawObj, usize) -> i32;
-type ReleaseFn = unsafe extern "system" fn(RawObj) -> u32;
 
 /// Everything observed and not yet folded into a report.
 static RAW: Mutex<RawTally> = Mutex::new(RawTally::new());
@@ -518,77 +489,15 @@ pub fn install_user32() {
     }
 }
 
-/// # Safety
-/// `object` must be a live COM object whose vtable has at least `slot + 1` entries.
-unsafe fn vtable_fn<F: Copy>(object: RawObj, slot: usize) -> F {
-    unsafe { std::mem::transmute_copy(&*(*object).add(slot)) }
-}
-
-/// Create a throwaway device of `class` only to read its `GetDeviceState` slot address, then
-/// release it. Every DirectInput device of a class shares one vtable, so the probe's slot address
-/// is the address the game's own device will call.
-unsafe fn probe_device_state_address(
-    create: DInput8CreateFn,
-    hinstance: usize,
-    class: &GUID,
-) -> Option<usize> {
-    let mut di8: RawObj = std::ptr::null_mut();
-    // SAFETY: a documented DirectInput entry point with a live out-param.
-    let hr = unsafe {
-        create(
-            hinstance,
-            DIRECTINPUT_VERSION,
-            &IID_IDIRECTINPUT8W,
-            &mut di8,
-            0,
-        )
-    };
-    if hr != 0 || di8.is_null() {
-        return None;
-    }
-    // SAFETY: `di8` is a live `IDirectInput8W`.
-    let create_device: CreateDeviceFn = unsafe { vtable_fn(di8, VTBL_CREATE_DEVICE) };
-    // SAFETY: same object.
-    let release_di8: ReleaseFn = unsafe { vtable_fn(di8, VTBL_RELEASE) };
-    let mut device: RawObj = std::ptr::null_mut();
-    // SAFETY: a documented vtable call with a live out-param.
-    let hr = unsafe { create_device(di8, class, &mut device, 0) };
-    if hr != 0 || device.is_null() {
-        // SAFETY: releasing the object this function created.
-        unsafe { release_di8(di8) };
-        return None;
-    }
-    // SAFETY: `device` is live and its vtable has the DirectInput device layout.
-    let address = unsafe { *(*device).add(VTBL_GET_DEVICE_STATE) as usize };
-    // SAFETY: releasing the two objects this function created, in creation order.
-    unsafe {
-        let release_device: ReleaseFn = vtable_fn(device, VTBL_RELEASE);
-        release_device(device);
-        release_di8(di8);
-    }
-    Some(address)
-}
-
 /// Hook the DirectInput device state slots. `dinput8.dll` is not loaded at attach, so this is
 /// retried from the game frame until it succeeds.
 pub fn try_install_dinput() -> bool {
     if DINPUT_DONE.load(Ordering::SeqCst) {
         return true;
     }
-    let Some(create_address) = export_of(s!("dinput8.dll"), s!("DirectInput8Create")) else {
-        return false;
-    };
-    // SAFETY: the export's signature is fixed by the DirectInput 8 ABI.
-    let create: DInput8CreateFn =
-        unsafe { std::mem::transmute::<usize, DInput8CreateFn>(create_address) };
-    // SAFETY: `None` asks for the process's own image base.
-    let Ok(hinstance) = (unsafe { GetModuleHandleA(None) }) else {
-        return false;
-    };
-    let hinstance = hinstance.0 as usize;
-    // SAFETY: a live DirectInput8Create and the process image base.
-    let keyboard = unsafe { probe_device_state_address(create, hinstance, &GUID_SYS_KEYBOARD) };
-    let Some(keyboard) = keyboard else {
+    // SAFETY: called from a game frame, outside the loader lock. Any failed step -- dinput8 not
+    // loaded yet included -- is retried on a later frame.
+    let Ok(keyboard) = (unsafe { get_device_state_address(&GUID_SYS_KEYBOARD) }) else {
         return false;
     };
     DINPUT_DONE.store(true, Ordering::SeqCst);
@@ -613,7 +522,7 @@ pub fn try_install_dinput() -> bool {
         Err(status) => note_missed("DirectInput GetDeviceState", status),
     }
     // SAFETY: as above, for the mouse class.
-    if let Some(mouse) = unsafe { probe_device_state_address(create, hinstance, &GUID_SYS_MOUSE) }
+    if let Ok(mouse) = unsafe { get_device_state_address(&GUID_SYS_MOUSE) }
         && mouse != keyboard
     {
         // SAFETY: same contract as the keyboard slot.

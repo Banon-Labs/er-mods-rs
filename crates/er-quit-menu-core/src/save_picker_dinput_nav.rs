@@ -24,11 +24,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use er_dinput_suppress_core::{GUID_SYS_KEYBOARD, ProbeError, get_device_state_address};
 use er_hook::{MH_STATUS, UnionFn, register_union_hook};
 use er_telemetry_core::counters::{DINPUT_KB_GET_STATE_ORIG, DINPUT_KB_HOOK_FIRES};
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows::core::{GUID, s};
 
 use crate::host::append_autoload_debug;
 use crate::save_picker_menu::{
@@ -58,35 +56,6 @@ static DINPUT_DOWN_MASK: AtomicUsize = AtomicUsize::new(0);
 static DINPUT_EDGE_LATCH: AtomicUsize = AtomicUsize::new(0);
 static DINPUT_EDGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static DINPUT_NAV_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-
-const DIRECTINPUT_VERSION: u32 = 0x0800;
-const IID_IDIRECTINPUT8W: GUID = GUID::from_values(
-    0xbf79_8031,
-    0x483a,
-    0x4da2,
-    [0xaa, 0x99, 0x5d, 0x64, 0xed, 0x36, 0x97, 0x00],
-);
-const GUID_SYS_KEYBOARD: GUID = GUID::from_values(
-    0x6f1d_2b61,
-    0xd5a0,
-    0x11cf,
-    [0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
-);
-
-/// `IUnknown` and `IDirectInput8` vtable slots, counted from the top of the interface.
-const VTBL_RELEASE: usize = 2;
-const VTBL_CREATE_DEVICE: usize = 3;
-const VTBL_GET_DEVICE_STATE: usize = 9;
-
-type RawObj = *mut *const usize;
-type DInput8CreateFn =
-    unsafe extern "system" fn(usize, u32, *const GUID, *mut RawObj, usize) -> i32;
-type CreateDeviceFn = unsafe extern "system" fn(RawObj, *const GUID, *mut RawObj, usize) -> i32;
-type ReleaseFn = unsafe extern "system" fn(RawObj) -> u32;
-
-unsafe fn vtable_fn<F: Copy>(obj: RawObj, slot: usize) -> F {
-    unsafe { std::mem::transmute_copy(&*(*obj).add(slot)) }
-}
 
 /// Latch the arrow keys out of a keyboard state buffer the game has just been handed.
 ///
@@ -154,48 +123,31 @@ unsafe extern "system" fn dinput_kb_get_state_hook(
     raw
 }
 
-/// Resolve the keyboard's `GetDeviceState` by asking DirectInput for a throwaway device and reading
-/// the slot out of its vtable. The device is released immediately; only the address is kept.
+/// Resolve the keyboard's `GetDeviceState` through `er-dinput-suppress-core`'s throwaway-device
+/// probe. A zero address is no address.
 unsafe fn keyboard_get_device_state_address() -> Option<usize> {
-    let dinput8 = unsafe { GetModuleHandleA(s!("dinput8.dll")) }.ok()?;
-    let create = unsafe { GetProcAddress(dinput8, s!("DirectInput8Create")) }?;
-    let di8_create: DInput8CreateFn = unsafe { std::mem::transmute(create) };
-    let hinstance = unsafe { GetModuleHandleA(None) }
-        .unwrap_or(HMODULE(std::ptr::null_mut()))
-        .0 as usize;
-
-    let mut di8: RawObj = std::ptr::null_mut();
-    let hr = unsafe {
-        di8_create(
-            hinstance,
-            DIRECTINPUT_VERSION,
-            &IID_IDIRECTINPUT8W,
-            &mut di8,
-            0,
-        )
-    };
-    if hr != 0 || di8.is_null() {
-        append_autoload_debug(format_args!(
-            "save-picker-nav: DirectInput8Create failed hr={hr:#010x}"
-        ));
-        return None;
+    match unsafe { get_device_state_address(&GUID_SYS_KEYBOARD) } {
+        Ok(address) => (address != 0).then_some(address),
+        Err(ProbeError::DirectInput8Create { hr }) => {
+            append_autoload_debug(format_args!(
+                "save-picker-nav: DirectInput8Create failed hr={hr:#010x}"
+            ));
+            None
+        }
+        Err(ProbeError::CreateDevice { hr }) => {
+            append_autoload_debug(format_args!(
+                "save-picker-nav: CreateDevice(SysKeyboard) failed hr={hr:#010x}"
+            ));
+            None
+        }
+        Err(ProbeError::NoProcessModule) => {
+            append_autoload_debug(format_args!(
+                "save-picker-nav: GetModuleHandle(NULL) failed"
+            ));
+            None
+        }
+        Err(ProbeError::Dinput8NotLoaded | ProbeError::NoDirectInput8Create) => None,
     }
-    let create_device: CreateDeviceFn = unsafe { vtable_fn(di8, VTBL_CREATE_DEVICE) };
-    let release_di8: ReleaseFn = unsafe { vtable_fn(di8, VTBL_RELEASE) };
-    let mut device: RawObj = std::ptr::null_mut();
-    let hr = unsafe { create_device(di8, &GUID_SYS_KEYBOARD, &mut device, 0) };
-    if hr != 0 || device.is_null() {
-        unsafe { release_di8(di8) };
-        append_autoload_debug(format_args!(
-            "save-picker-nav: CreateDevice(SysKeyboard) failed hr={hr:#010x}"
-        ));
-        return None;
-    }
-    let address = unsafe { *(*device).add(VTBL_GET_DEVICE_STATE) as usize };
-    let release_device: ReleaseFn = unsafe { vtable_fn(device, VTBL_RELEASE) };
-    unsafe { release_device(device) };
-    unsafe { release_di8(di8) };
-    (address != 0).then_some(address)
 }
 
 /// Install the keyboard reader once. Cheap to call on every pump tick.

@@ -13,10 +13,9 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use er_dinput_suppress_core::{GUID_SYS_KEYBOARD, get_device_state_address};
 use er_hook::{HookRoute, MH_STATUS, UnionFn, register_shared_hook_with_budget};
 use er_hotkey_config::{AtomicChord, chord_name, keys::DIK_DOWN_BIT};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows::core::{GUID, s};
 
 use crate::{
     keys::{Chord, hotkey_is_down},
@@ -33,30 +32,6 @@ const KEYBOARD_STATE_BYTES: u32 = 256;
 /// there is nothing left to poll for -- and polling on the game thread would be a visible stall.
 const FRAME_DRIVEN_RESOLVE_TRIES: u32 = 1;
 const FRAME_DRIVEN_RESOLVE_SLEEP_MS: u32 = 0;
-
-const DIRECTINPUT_VERSION: u32 = 0x0800;
-const VTBL_RELEASE: usize = 2;
-const VTBL_CREATE_DEVICE: usize = 3;
-const VTBL_GET_DEVICE_STATE: usize = 9;
-
-const IID_IDIRECTINPUT8W: GUID = GUID::from_values(
-    0xbf798031,
-    0x483a,
-    0x4da2,
-    [0xaa, 0x99, 0x5d, 0x64, 0xed, 0x36, 0x97, 0x00],
-);
-const GUID_SYS_KEYBOARD: GUID = GUID::from_values(
-    0x6F1D2B61,
-    0xD5A0,
-    0x11CF,
-    [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
-);
-
-type RawObj = *mut *const usize;
-type DInput8CreateFn =
-    unsafe extern "system" fn(usize, u32, *const GUID, *mut RawObj, usize) -> i32;
-type CreateDeviceFn = unsafe extern "system" fn(RawObj, *const GUID, *mut RawObj, usize) -> i32;
-type ReleaseFn = unsafe extern "system" fn(RawObj) -> u32;
 
 /// Reported by a repeat [`install_hotkey_hook`] call, which does nothing: the real route was
 /// already logged by the call that installed the detour.
@@ -117,46 +92,6 @@ pub(crate) fn non_keyboard_reads() -> usize {
 
 pub(crate) fn suppressed_trigger_reads() -> usize {
     SUPPRESSED_TRIGGER_READS.load(Ordering::Relaxed)
-}
-
-unsafe fn vtable_fn<F: Copy>(obj: RawObj, slot: usize) -> F {
-    unsafe { std::mem::transmute_copy(&*(*obj).add(slot)) }
-}
-
-/// Create a keyboard device only to read its `GetDeviceState` slot address, then release both it
-/// and the `IDirectInput8` that made it.
-unsafe fn probe_get_device_state_address(
-    di8_create: DInput8CreateFn,
-    hinstance: usize,
-) -> Result<usize, MH_STATUS> {
-    let mut di8: RawObj = std::ptr::null_mut();
-    let hr = unsafe {
-        di8_create(
-            hinstance,
-            DIRECTINPUT_VERSION,
-            &IID_IDIRECTINPUT8W,
-            &mut di8,
-            0,
-        )
-    };
-    if hr != 0 || di8.is_null() {
-        return Err(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND);
-    }
-
-    let create_device: CreateDeviceFn = unsafe { vtable_fn(di8, VTBL_CREATE_DEVICE) };
-    let mut device: RawObj = std::ptr::null_mut();
-    let hr = unsafe { create_device(di8, &GUID_SYS_KEYBOARD, &mut device, 0) };
-    let release_di8: ReleaseFn = unsafe { vtable_fn(di8, VTBL_RELEASE) };
-    if hr != 0 || device.is_null() {
-        unsafe { release_di8(di8) };
-        return Err(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND);
-    }
-
-    let address = unsafe { *(*device).add(VTBL_GET_DEVICE_STATE) as usize };
-    let release_device: ReleaseFn = unsafe { vtable_fn(device, VTBL_RELEASE) };
-    unsafe { release_device(device) };
-    unsafe { release_di8(di8) };
-    Ok(address)
 }
 
 /// The detour, in the union's four-`usize` shape.
@@ -227,19 +162,7 @@ pub(crate) fn install_hotkey_hook(hotkey: Chord) -> Result<HookRoute, MH_STATUS>
     }
     HOTKEY.store(hotkey);
 
-    let dinput8 = unsafe { GetModuleHandleA(s!("dinput8.dll")) }
-        .map_err(|_| MH_STATUS::MH_ERROR_MODULE_NOT_FOUND)?;
-    let di8_create: DInput8CreateFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(dinput8, s!("DirectInput8Create"))
-                .ok_or(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND)?,
-        )
-    };
-    let hinstance = unsafe { GetModuleHandleA(None) }
-        .map_err(|_| MH_STATUS::MH_ERROR_MODULE_NOT_FOUND)?
-        .0 as usize;
-
-    let get_state_address = unsafe { probe_get_device_state_address(di8_create, hinstance)? };
+    let get_state_address = unsafe { get_device_state_address(&GUID_SYS_KEYBOARD) }?;
     let route = unsafe {
         register_shared_hook_with_budget(
             get_state_address,

@@ -23,6 +23,8 @@ er-hotkey-config = { path = "../er-hotkey-config" }
 eldenring = { path = "../../../fromsoftware-rs/crates/eldenring" }
 fromsoftware-shared = { path = "../../../fromsoftware-rs/crates/shared" }
 er-hook = { path = "../er-hook" }
+# The keyboard `GetDeviceState` probe, shared with the other shells that detour that slot.
+er-dinput-suppress-core = { path = "../er-dinput-suppress-core" }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_System_LibraryLoader",
