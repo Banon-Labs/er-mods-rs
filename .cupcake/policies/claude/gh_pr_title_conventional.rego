@@ -6,22 +6,27 @@
 #   severity: HIGH
 #   id: ER-EFFECTS-PR-TITLE-CONVENTIONAL
 #   description: >-
-#     Refuse `gh pr create` / `gh pr edit` whose --title is not a Conventional
-#     Commits subject. The `pr-title` job runs
-#     scripts/conventional-commit-subject.py against the PR title and fails the
-#     check suite; nothing local said so until the red X arrived.
+#     Refuse `gh pr create` / `gh pr edit` whose --title CI's `pr-title` job would
+#     refuse. That job runs scripts/conventional-commit-subject.py against the PR
+#     title; the `pr_title_check` signal runs the same script on the same title,
+#     and this policy denies with its message. A title the checker could not judge
+#     (no python, a timeout, a title the signal did not collect) is allowed.
 #   routing:
 #     required_events: ["PreToolUse"]
 #     required_tools: ["Bash", "bash"]
+#     required_signals: ["pr_title_check"]
 package cupcake.policies.claude.gh_pr_title_conventional
 
 import rego.v1
 
 import data.cupcake.system.commands
 
-# The PR title as the `pr-title` CI job checks it (`scripts/conventional-commit-subject.py`, the
-# authority; `scripts/hooks/commit-msg` checks commit subjects). A subset: the type list and the
-# `<type>[(scope)][!]: <description>` shape; length, punctuation and mood stay with the checker.
+# The verdict is CI's own: `.cupcake/signals/pr_title_check.sh` (`scripts/cupcake_pr_title_check.py`)
+# runs scripts/conventional-commit-subject.py's `main(["--subject", <title>])` for every value a
+# title flag in the command could set. This policy decides which of those values is the title of
+# the `gh pr create`/`edit` invocation itself, and looks up the checker's verdict for it. It keeps
+# no copy of the grammar: the copy it used to carry checked no length, so a 128-character title
+# passed here and went red in CI.
 
 command := object.get(input.tool_input, "command", "")
 
@@ -275,36 +280,60 @@ titles contains title if {
 	title := title_at(toks, max(flags), seg[1])
 }
 
-# The Conventional Commits shape the CI job requires, and the same type list its error message
-# prints. `!` marks a breaking change and is allowed between the scope and the colon.
-conventional(subject) if {
-	regex.match(`^(feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert)(\([^)\n]+\))?!?: .+`, subject)
+# The signal's output: one block per candidate title, `PRTITLE<TAB>ok<TAB><title>` or
+# `PRTITLE<TAB>refused<TAB><title>` with the checker's message on the lines under it. A failure
+# record or no output is an empty string, which refuses nothing.
+pr_title_signal := v if {
+	v := input.signals.pr_title_check
+	is_string(v)
+} else := v if {
+	v := input.signals.pr_title_check.output
+	is_string(v)
+} else := ""
+
+# The signal writes a tab, newline or carriage return in a title as `\t`, `\n`, `\r`.
+escaped_title(t) := replace(replace(replace(t, "\t", `\t`), "\n", `\n`), "\r", `\r`)
+
+refused_header_and_message(block) := [substring(rest, 0, i), trim(substring(rest, i + 1, -1), "\n")] if {
+	startswith(block, "refused\t")
+	rest := substring(block, 8, -1)
+	i := indexof(rest, "\n")
+	i >= 0
+} else := [substring(block, 8, -1), ""] if {
+	startswith(block, "refused\t")
 }
 
-offending_titles contains t if {
+# Escaped title -> the checker's message, for every title the checker refused.
+checker_refusals[title] := message if {
+	some block in split(pr_title_signal, "PRTITLE\t")
+	pair := refused_header_and_message(block)
+	title := pair[0]
+	message := pair[1]
+}
+
+offending_titles[t] := message if {
 	gh_pr_title_command
 	some t in titles
-	not conventional(t)
+	message := checker_refusals[escaped_title(t)]
 }
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
-	some subject in offending_titles
+	some subject, message in offending_titles
 
 	decision := {
 		"rule_id": "ER-EFFECTS-PR-TITLE-CONVENTIONAL",
 		"severity": "HIGH",
 		"reason": concat("", [
-			"This pull request title is not a Conventional Commits subject, and CI's `pr-title` job ",
-			"runs scripts/conventional-commit-subject.py against it -- so the check suite goes red ",
-			"about five seconds after the PR is opened. Expected `<type>[(scope)][!]: ",
-			"<description>` where the type is one of feat, fix, chore, docs, style, refactor, perf, ",
-			"test, build, ci, revert. The type is what Release Please reads to pick the next ",
-			"version: feat -> minor, fix -> patch, ! -> major.\n\n  title : ",
+			"CI's `pr-title` job would refuse this pull request title, and the check suite would go ",
+			"red seconds after the PR is opened. The job runs `python3 ",
+			"scripts/conventional-commit-subject.py --subject \"$PR_TITLE\"`; the same checker, run ",
+			"on this title, says:\n\n",
+			message,
+			"\n\n  title : ",
 			subject,
-			"\n\nRun `python3 scripts/conventional-commit-subject.py --subject \"<title>\"` to see ",
-			"the authoritative verdict.",
+			"\n\nChange the title so the checker accepts it, then run the command again.",
 		]),
 	}
 }

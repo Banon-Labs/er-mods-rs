@@ -3836,6 +3836,48 @@ def main() -> int:
             False,
             "title : bad",
         ),
+        # The verdict is CI's checker, run by the `pr_title_check` signal: a well-typed title over
+        # its 100-character limit (CI refused one of 128) is denied with the checker's words.
+        PolicyCase(
+            "deny-gh-pr-edit-with-a-title-over-the-checker-length-limit",
+            "gh pr edit 421 --title \"fix(check): the frida evidence wiring test waits on events, "
+            "not a yield count, and the suite's children are judged, not cut down\"",
+            False,
+            "problem : subject is 128 characters; the limit is 100",
+        ),
+        PolicyCase(
+            "deny-gh-pr-edit-with-an-over-long-short-flag-title",
+            "gh pr edit 421 -t 'feat: " + "x" * 100 + "'",
+            False,
+            "[conventional-commit-subject] REFUSED -- this subject",
+        ),
+        PolicyCase(
+            "deny-gh-pr-edit-with-an-over-long-equals-form-title",
+            'gh pr edit 421 --title="feat: ' + "x" * 100 + '"',
+            False,
+            "the limit is 100",
+        ),
+        # The checker exempts a git-authored `Merge ...` subject, so the guard does too.
+        PolicyCase(
+            "allow-gh-pr-edit-with-a-title-the-checker-exempts",
+            "gh pr edit 421 --title \"Merge branch 'main' into feature\"",
+            True,
+        ),
+        # The title after a heredoc whose body holds an apostrophe, as the engine delivers it: the
+        # signal and the policy must read the same title for the verdict to apply.
+        PolicyCase(
+            "deny-gh-pr-edit-over-long-title-after-a-heredoc-with-an-apostrophe",
+            "cat > /tmp/x.md <<'EOF'\nThe shader didn't start off (it was `on`).\nEOF\n"
+            "gh pr edit 421 --title 'fix(er-cel-shade): " + "y" * 90 + "'",
+            False,
+            "the limit is 100",
+        ),
+        PolicyCase(
+            "allow-gh-pr-edit-typed-title-after-a-heredoc-with-an-apostrophe",
+            "cat > /tmp/x.md <<'EOF'\nThe shader didn't start off (it was `on`).\nEOF\n"
+            "gh pr edit 421 --title 'fix(er-cel-shade): start with cel shading off'",
+            True,
+        ),
         # The edit itself is the evidence here: no stopped operation, no Frida log, and the
         # verdict path above cannot answer. The pair differs by one line found on neither side.
         PolicyCase(
