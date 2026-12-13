@@ -14,7 +14,6 @@
 //! `TITLE_OWNER_PTR`/`PRODUCT_CORE_LAST_TITLE_DIALOG`. All field reads are
 //! fault-safe `safe_read_*`; No vtable function is ever called.
 
-use core::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use er_game_base::mem::{safe_read_i32, safe_read_u8, safe_read_usize, vtable_in_game_image};
@@ -74,11 +73,8 @@ const TFC_NOT_RELEASE_FLAG_18C_OFFSET: usize = 0x18c;
 /// (own_load/loaders.rs:677).
 const TITLE_OWNER_MENUJOB_130_OFFSET: usize = 0x130;
 
-// --- owner-scan tuning (ported from er-input-harness/src/title_scan.rs) ---
-/// One `ReadProcessMemory` per 64 KiB keeps the address-space walk fast.
-const SCAN_CHUNK: usize = 0x10000;
-/// Upper scan bound (top of the 47-bit user address space).
-const SCAN_MAX: usize = 1usize << 47;
+// --- owner-scan tuning (ported from er-input-harness/src/title_scan.rs; the walk itself is
+// `super::heap_scan::scan_readable`) ---
 /// Lowest plausible heap/image pointer -- filters null + small sentinels.
 const HEAP_LO: usize = 0x10000;
 /// `find_title_owner` calls to skip between full scans while not yet found.
@@ -87,44 +83,11 @@ const SCAN_THROTTLE: u64 = 120;
 const MARKER: &str = "er-oracle-title-binding.on";
 const OUT_FILE: &str = "er-oracle-title-binding.jsonl";
 
-const CURRENT_PROCESS: isize = -1;
-const MEM_COMMIT: u32 = 0x1000;
-const PAGE_NOACCESS: u32 = 0x01;
-const PAGE_GUARD: u32 = 0x100;
-
 static CACHED_OWNER: AtomicUsize = AtomicUsize::new(0);
 /// One line per process for a refused needle. The refusal is a permanent property of the build,
 /// so a line per throttle boundary would be the same sentence forever in an append-only file.
 static NEEDLE_REFUSAL_LOGGED: AtomicBool = AtomicBool::new(false);
 static SCAN_COUNTDOWN: AtomicU64 = AtomicU64::new(0);
-
-/// Windows `MEMORY_BASIC_INFORMATION` (x64). Only `base_address`, `region_size`,
-/// `state`, `protect` are read; declared with the documented layout so `repr(C)`
-/// pads `region_size` to +0x18 exactly like the OS struct.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MemoryBasicInformation {
-    base_address: usize,
-    allocation_base: usize,
-    allocation_protect: u32,
-    partition_id: u16,
-    region_size: usize,
-    state: u32,
-    protect: u32,
-    mem_type: u32,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn VirtualQuery(addr: *const c_void, buf: *mut MemoryBasicInformation, len: usize) -> usize;
-    fn ReadProcessMemory(
-        process: isize,
-        base_address: *const c_void,
-        buffer: *mut c_void,
-        size: usize,
-        bytes_read: *mut usize,
-    ) -> i32;
-}
 
 /// Marker gate, checked once and cached (0 = unknown, 1 = off, 2 = on).
 fn enabled() -> bool {
@@ -138,47 +101,6 @@ fn enabled() -> bool {
             on
         }
     }
-}
-
-/// Scan one already-`ReadProcessMemory`-loaded 64 KiB chunk for the title owner:
-/// a pointer slot equal to the owner vtable whose `+0x10` slot equals the state
-/// table. Fault-safe: the bulk read never faults, and the `+0x10` cross-check uses
-/// `safe_read_usize`.
-fn scan_chunk(
-    want_vtable: usize,
-    want_table: usize,
-    addr: usize,
-    len: usize,
-    buf: &mut [u8],
-) -> Option<usize> {
-    let mut read: usize = 0;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS,
-            addr as *const c_void,
-            buf.as_mut_ptr() as *mut c_void,
-            len,
-            &mut read,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let usable = read.min(len) & !(core::mem::size_of::<usize>() - 1);
-    let mut i = 0usize;
-    while i + core::mem::size_of::<usize>() <= usable {
-        let val = usize::from_ne_bytes(buf[i..i + core::mem::size_of::<usize>()].try_into().ok()?);
-        if val == want_vtable {
-            let candidate = addr + i;
-            if unsafe { safe_read_usize(candidate + TITLE_OWNER_INSTANCE_TABLE_10_OFFSET) }
-                == Some(want_table)
-            {
-                return Some(candidate);
-            }
-        }
-        i += core::mem::size_of::<usize>();
-    }
-    None
 }
 
 /// Bounded, fault-safe full address-space walk for the title owner. Only called on
@@ -207,42 +129,22 @@ fn scan_for_owner(base: usize) -> Option<usize> {
         }
         return None;
     }
-    let mut buf = vec![0u8; SCAN_CHUNK];
-    let mut address: usize = 0;
-    while address < SCAN_MAX {
-        let mut info: MemoryBasicInformation = unsafe { core::mem::zeroed() };
-        let queried = unsafe {
-            VirtualQuery(
-                address as *const c_void,
-                &mut info,
-                core::mem::size_of::<MemoryBasicInformation>(),
-            )
-        };
-        if queried == 0 {
-            break;
-        }
-        let region_base = info.base_address;
-        let size = info.region_size;
-        let next = region_base.saturating_add(size);
-        let readable = info.state == MEM_COMMIT && info.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0;
-        if readable && size >= TITLE_OWNER_STATE_48_OFFSET + core::mem::size_of::<i32>() {
-            let mut region_off = 0usize;
-            while region_off < size {
-                let chunk = (size - region_off).min(SCAN_CHUNK);
-                let chunk_base = region_base + region_off;
-                if let Some(hit) = scan_chunk(want_vtable, want_table, chunk_base, chunk, &mut buf)
-                {
-                    return Some(hit);
-                }
-                region_off = region_off.saturating_add(chunk);
+    // The title owner: a pointer slot equal to the owner vtable whose `+0x10` slot equals the
+    // state table (a fault-safe `safe_read_usize` cross-check). The region must be large enough
+    // to hold the owner's state field at +0x48.
+    super::heap_scan::scan_readable(
+        TITLE_OWNER_STATE_48_OFFSET + core::mem::size_of::<i32>(),
+        |candidate, val| {
+            if val == want_vtable
+                && unsafe { safe_read_usize(candidate + TITLE_OWNER_INSTANCE_TABLE_10_OFFSET) }
+                    == Some(want_table)
+            {
+                Some(candidate)
+            } else {
+                None
             }
-        }
-        if next <= address {
-            break;
-        }
-        address = next;
-    }
-    None
+        },
+    )
 }
 
 /// Resolve the title owner: return the cached pointer if `[ptr+0] == base+vtable`

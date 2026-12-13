@@ -2,8 +2,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use bitflags::bitflags;
+use er_dinput_suppress_core::{GUID_SYS_KEYBOARD, get_device_state_address};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows::core::{GUID, s};
+use windows::core::s;
 
 use crate::mh::{MH_STATUS, UnionFn, register_union_hook};
 
@@ -117,69 +118,6 @@ fn is_blocked(flags: InputFlags) -> bool {
     })
 }
 
-const DIRECTINPUT_VERSION: u32 = 0x0800;
-const IID_IDIRECTINPUT8W: GUID = GUID::from_values(
-    0xbf798031,
-    0x483a,
-    0x4da2,
-    [0xaa, 0x99, 0x5d, 0x64, 0xed, 0x36, 0x97, 0x00],
-);
-const GUID_SYS_KEYBOARD: GUID = GUID::from_values(
-    0x6F1D2B61,
-    0xD5A0,
-    0x11CF,
-    [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
-);
-
-const VTBL_RELEASE: usize = 2;
-const VTBL_CREATE_DEVICE: usize = 3;
-const VTBL_GET_DEVICE_STATE: usize = 9;
-
-type RawObj = *mut *const usize;
-type DInput8CreateFn =
-    unsafe extern "system" fn(usize, u32, *const GUID, *mut RawObj, usize) -> i32;
-type CreateDeviceFn = unsafe extern "system" fn(RawObj, *const GUID, *mut RawObj, usize) -> i32;
-type ReleaseFn = unsafe extern "system" fn(RawObj) -> u32;
-
-unsafe fn vtable_fn<F: Copy>(obj: RawObj, slot: usize) -> F {
-    unsafe { std::mem::transmute_copy(&*(*obj).add(slot)) }
-}
-
-unsafe fn with_probe_device(
-    di8_create: DInput8CreateFn,
-    hinstance: usize,
-    guid: &GUID,
-    f: impl FnOnce(usize),
-) {
-    let mut di8: RawObj = std::ptr::null_mut();
-    let hr = unsafe {
-        di8_create(
-            hinstance,
-            DIRECTINPUT_VERSION,
-            &IID_IDIRECTINPUT8W,
-            &mut di8,
-            0,
-        )
-    };
-    assert_eq!(hr, 0, "DirectInput8Create failed: {hr:#010x}");
-
-    let create_device: CreateDeviceFn = unsafe { vtable_fn(di8, VTBL_CREATE_DEVICE) };
-    let mut device: RawObj = std::ptr::null_mut();
-    let hr = unsafe { create_device(di8, guid, &mut device, 0) };
-    assert_eq!(
-        hr, 0,
-        "IDirectInput8::CreateDevice({guid:?}) failed: {hr:#010x}"
-    );
-
-    let get_state_addr = unsafe { *(*device).add(VTBL_GET_DEVICE_STATE) as usize };
-    f(get_state_addr);
-
-    let release_device: ReleaseFn = unsafe { vtable_fn(device, VTBL_RELEASE) };
-    let release_di8: ReleaseFn = unsafe { vtable_fn(di8, VTBL_RELEASE) };
-    unsafe { release_device(device) };
-    unsafe { release_di8(di8) };
-}
-
 pub(crate) use er_telemetry_core::counters::DINPUT_KB_GET_STATE_ORIG;
 
 /// The keyboard detour, in the hook union's four-`usize` shape.
@@ -270,22 +208,9 @@ fn zero_dinput_arrow_keys(data: *mut u8) {
 const DINPUT_KEYBOARD_BUFFER_LEN: usize = 256;
 
 unsafe fn install_dinput_hooks() -> Result<(), MH_STATUS> {
-    let dinput8 = unsafe { GetModuleHandleA(s!("dinput8.dll")).expect("dinput8.dll not loaded") };
-    let di8_create: DInput8CreateFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(dinput8, s!("DirectInput8Create"))
-                .expect("DirectInput8Create not found"),
-        )
-    };
-    let hinstance = unsafe { GetModuleHandleA(None).expect("GetModuleHandle failed").0 as usize };
-
-    let mut keyboard_addr = 0usize;
-
-    unsafe {
-        with_probe_device(di8_create, hinstance, &GUID_SYS_KEYBOARD, |a| {
-            keyboard_addr = a
-        })
-    };
+    // A failed probe panics here, as it always has; the error names the step and its HRESULT.
+    let keyboard_addr = unsafe { get_device_state_address(&GUID_SYS_KEYBOARD) }
+        .unwrap_or_else(|error| panic!("DirectInput keyboard probe failed: {error}"));
 
     // Through the union, never a bare `MhHook`: `er-net-effects` and `er-enemynpc-effects` detour
     // this slot too and chain in through `er_effects_union_register_2720` (the [[shared]] rows in

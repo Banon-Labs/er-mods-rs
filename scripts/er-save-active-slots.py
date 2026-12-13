@@ -74,9 +74,10 @@ def slot_body_is_populated(data: bytes, slot: int) -> bool:
 # --- the two PlayerGameData LOCATORS this repo ships, replayed side by side ------------------
 #
 # `er_save_loader::stats::located_stat_block` walks the body byte by byte and accepts the first
-# offset where eight in-range attributes sum to `level + 79`. `SerializedSaveSlot::player_game_data`
-# (er-quickload) instead finds the leading `FACE` magics and searches a fixed window before each
-# one. The second can only find a character whose FaceData happens to land inside that window, so
+# offset where eight in-range attributes sum to `level + 79`. The face-window source of
+# `er_save_loader::bnd4::slot_player_game_data_offset` (which `SerializedSaveSlot::player_game_data`
+# calls) instead finds the leading `FACE` magics and searches a fixed window before each one.
+# The second can only find a character whose FaceData happens to land inside that window, so
 # where they disagree the face-window locator is the one to distrust.
 RUNE_LEVEL_BASE = 79
 MIN_ATTR = 1
@@ -142,7 +143,7 @@ def face_window_finds(body: bytes, pgd_offsets: list[int]) -> bool:
     return False
 
 
-# `SerializedPlayerGameData::is_plausible_core` (er-quickload), replayed. Its offsets are the
+# `er_save_loader::bnd4::slot_pgd_core_plausible`, replayed. Its offsets are the
 # bnd4/er-quickload numbering, which is the stats.rs PGD base + 8.
 BND4_PGD_FROM_STATS_PGD = 8
 PGD_HEALTH = 0x08
@@ -244,7 +245,7 @@ def report(path: Path, deep: bool) -> None:
         print(
             f"   slot {slot}: pgd=0x{pgds[0]:x} leading_FACE={[hex(f) for f in faces]} "
             f"delta_from_pgd={deltas} face_window_locator={'HIT' if found else 'MISS'} "
-            f"is_plausible_core@rune_pgd={'PASS' if accepted else 'FAIL'}"
+            f"slot_pgd_core_plausible@rune_pgd={'PASS' if accepted else 'FAIL'}"
         )
     print(f"   rune-invariant locator finds: {rune_ok}")
     print(f"   FACE-window locator finds   : {face_ok}")

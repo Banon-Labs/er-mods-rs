@@ -24,7 +24,8 @@ const IID_IDIRECTINPUT8W: GUID = GUID::from_values(
     0x4da2,
     [0xaa, 0x99, 0x5d, 0x64, 0xed, 0x36, 0x97, 0x00],
 );
-const GUID_SYS_MOUSE: GUID = GUID::from_values(
+/// `GUID_SysMouse`, the device class [`get_device_state_address`] probes for the mouse.
+pub const GUID_SYS_MOUSE: GUID = GUID::from_values(
     0x6F1D2B60,
     0xD5A0,
     0x11CF,
@@ -41,7 +42,8 @@ type DInput8CreateFn =
 type CreateDeviceFn = unsafe extern "system" fn(RawObj, *const GUID, *mut RawObj, usize) -> i32;
 type ReleaseFn = unsafe extern "system" fn(RawObj) -> u32;
 
-const GUID_SYS_KEYBOARD: GUID = GUID::from_values(
+/// `GUID_SysKeyboard`, the device class [`get_device_state_address`] probes for the keyboard.
+pub const GUID_SYS_KEYBOARD: GUID = GUID::from_values(
     0x6F1D2B61,
     0xD5A0,
     0x11CF,
@@ -70,23 +72,7 @@ pub unsafe fn install_keyboard_suppression() -> Result<usize, MH_STATUS> {
     if KEYBOARD_INSTALLED.load(Ordering::Relaxed) {
         return Ok(0);
     }
-    let dinput8 = unsafe { GetModuleHandleA(s!("dinput8.dll")) }
-        .map_err(|_| MH_STATUS::MH_ERROR_MODULE_NOT_FOUND)?;
-    let di8_create: DInput8CreateFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(dinput8, s!("DirectInput8Create"))
-                .ok_or(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND)?,
-        )
-    };
-    let hinstance = unsafe { GetModuleHandleA(None) }
-        .map_err(|_| MH_STATUS::MH_ERROR_MODULE_NOT_FOUND)?
-        .0 as usize;
-    let mut keyboard_addr = 0usize;
-    unsafe {
-        with_probe_device(di8_create, hinstance, &GUID_SYS_KEYBOARD, |addr| {
-            keyboard_addr = addr;
-        })?;
-    }
+    let keyboard_addr = unsafe { get_device_state_address(&GUID_SYS_KEYBOARD) }?;
     unsafe {
         register_shared_hook_with_budget(
             keyboard_addr,
@@ -144,24 +130,7 @@ pub unsafe fn install_mouse_suppression() -> Result<usize, MH_STATUS> {
         return Ok(0);
     }
 
-    let dinput8 = unsafe { GetModuleHandleA(s!("dinput8.dll")) }
-        .map_err(|_| MH_STATUS::MH_ERROR_MODULE_NOT_FOUND)?;
-    let di8_create: DInput8CreateFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(dinput8, s!("DirectInput8Create"))
-                .ok_or(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND)?,
-        )
-    };
-    let hinstance = unsafe { GetModuleHandleA(None) }
-        .map_err(|_| MH_STATUS::MH_ERROR_MODULE_NOT_FOUND)?
-        .0 as usize;
-
-    let mut mouse_addr = 0usize;
-    unsafe {
-        with_probe_device(di8_create, hinstance, &GUID_SYS_MOUSE, |addr| {
-            mouse_addr = addr;
-        })?;
-    }
+    let mouse_addr = unsafe { get_device_state_address(&GUID_SYS_MOUSE) }?;
 
     unsafe {
         register_shared_hook_with_budget(
@@ -231,12 +200,75 @@ unsafe fn vtable_fn<F: Copy>(obj: RawObj, slot: usize) -> F {
     unsafe { std::mem::transmute_copy(&*(*obj).add(slot)) }
 }
 
-unsafe fn with_probe_device(
-    di8_create: DInput8CreateFn,
-    hinstance: usize,
-    guid: &GUID,
-    f: impl FnOnce(usize),
-) -> Result<(), MH_STATUS> {
+/// Why [`get_device_state_address`] found no address: the step that failed, and the `HRESULT`
+/// DirectInput returned when that step was one of its calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeError {
+    /// `dinput8.dll` is not loaded yet; a later frame may find it.
+    Dinput8NotLoaded,
+    /// `dinput8.dll` is loaded but exports no `DirectInput8Create`.
+    NoDirectInput8Create,
+    /// `GetModuleHandleA(NULL)` gave no image base for the process.
+    NoProcessModule,
+    /// `DirectInput8Create` failed, or reported success with no interface.
+    DirectInput8Create { hr: i32 },
+    /// `IDirectInput8::CreateDevice` failed, or reported success with no device.
+    CreateDevice { hr: i32 },
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dinput8NotLoaded => f.write_str("dinput8.dll not loaded"),
+            Self::NoDirectInput8Create => f.write_str("DirectInput8Create not found"),
+            Self::NoProcessModule => f.write_str("GetModuleHandle(NULL) failed"),
+            Self::DirectInput8Create { hr } => write!(f, "DirectInput8Create failed: {hr:#010x}"),
+            Self::CreateDevice { hr } => {
+                write!(f, "IDirectInput8::CreateDevice failed: {hr:#010x}")
+            }
+        }
+    }
+}
+
+/// The `MH_STATUS` each step returned before the probe was shared, so a caller that reports
+/// `MH_STATUS` reports what it did before.
+impl From<ProbeError> for MH_STATUS {
+    fn from(error: ProbeError) -> Self {
+        match error {
+            ProbeError::Dinput8NotLoaded | ProbeError::NoProcessModule => {
+                MH_STATUS::MH_ERROR_MODULE_NOT_FOUND
+            }
+            ProbeError::NoDirectInput8Create
+            | ProbeError::DirectInput8Create { .. }
+            | ProbeError::CreateDevice { .. } => MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND,
+        }
+    }
+}
+
+/// The address of `IDirectInputDevice8::GetDeviceState` (vtable slot 9) for devices of class
+/// `device_class` ([`GUID_SYS_KEYBOARD`], [`GUID_SYS_MOUSE`]).
+///
+/// Creates an `IDirectInput8W` and a throwaway device of that class, reads the slot, then releases
+/// the device and the `IDirectInput8W`. Every device of a class shares one vtable, so the probe's
+/// slot is the one the game's own device calls. It loads nothing: before `dinput8.dll` is in the
+/// process it returns [`ProbeError::Dinput8NotLoaded`].
+///
+/// # Safety
+///
+/// Call from a game thread, outside the loader lock.
+pub unsafe fn get_device_state_address(device_class: &GUID) -> Result<usize, ProbeError> {
+    let dinput8 =
+        unsafe { GetModuleHandleA(s!("dinput8.dll")) }.map_err(|_| ProbeError::Dinput8NotLoaded)?;
+    let di8_create: DInput8CreateFn = unsafe {
+        std::mem::transmute(
+            GetProcAddress(dinput8, s!("DirectInput8Create"))
+                .ok_or(ProbeError::NoDirectInput8Create)?,
+        )
+    };
+    let hinstance = unsafe { GetModuleHandleA(None) }
+        .map_err(|_| ProbeError::NoProcessModule)?
+        .0 as usize;
+
     let mut di8: RawObj = std::ptr::null_mut();
     let hr = unsafe {
         di8_create(
@@ -248,24 +280,23 @@ unsafe fn with_probe_device(
         )
     };
     if hr != 0 || di8.is_null() {
-        return Err(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND);
+        return Err(ProbeError::DirectInput8Create { hr });
     }
 
     let create_device: CreateDeviceFn = unsafe { vtable_fn(di8, VTBL_CREATE_DEVICE) };
     let mut device: RawObj = std::ptr::null_mut();
-    let hr = unsafe { create_device(di8, guid, &mut device, 0) };
+    let hr = unsafe { create_device(di8, device_class, &mut device, 0) };
     if hr != 0 || device.is_null() {
         let release_di8: ReleaseFn = unsafe { vtable_fn(di8, VTBL_RELEASE) };
         unsafe { release_di8(di8) };
-        return Err(MH_STATUS::MH_ERROR_FUNCTION_NOT_FOUND);
+        return Err(ProbeError::CreateDevice { hr });
     }
 
     let get_state_addr = unsafe { *(*device).add(VTBL_GET_DEVICE_STATE) as usize };
-    f(get_state_addr);
 
     let release_device: ReleaseFn = unsafe { vtable_fn(device, VTBL_RELEASE) };
     let release_di8: ReleaseFn = unsafe { vtable_fn(di8, VTBL_RELEASE) };
     unsafe { release_device(device) };
     unsafe { release_di8(di8) };
-    Ok(())
+    Ok(get_state_addr)
 }

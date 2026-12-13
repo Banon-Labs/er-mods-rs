@@ -340,8 +340,8 @@ def screen_text(listener: str, match: str, extent: str = "screen") -> str:
 
 def poll(what: str, deadline_s: float, probe, window_id: str | None = None) -> None:
     """Ask kitty until it reports the condition. Each probe is a blocking `kitty @` round trip,
-    which paces the loop; there is no sleep between them. A failure names the window it opened,
-    which stays open, so the caller can find it and read it."""
+    which paces the loop; there is no sleep between them. A failure names the window when given
+    one; `paste_and_confirm` closes a window whose paste failed (`close_failed_window`)."""
     deadline = time.monotonic() + deadline_s
     while not probe():
         if time.monotonic() > deadline:
@@ -425,13 +425,39 @@ def paste_and_confirm(listener: str, match: str, comments: list[str], prompt_tex
         how[0] = pasted_landed(listener, match, head, text)
         return how[0] is not None
 
-    if comments:
-        paste_into(listener, match, pasted_block(comments, ""))
-        poll("the comments to appear on screen", SCREEN_DEADLINE_S, lambda: landed(comments, ""), window_id)
-    paste_into(listener, match, prompt_text)
-    poll("the comments and the command to appear on screen", SCREEN_DEADLINE_S,
-         lambda: landed(comments, prompt_text), window_id)
+    try:
+        if comments:
+            paste_into(listener, match, pasted_block(comments, ""))
+            poll("the comments to appear on screen", SCREEN_DEADLINE_S, lambda: landed(comments, ""))
+        paste_into(listener, match, prompt_text)
+        poll("the comments and the command to appear on screen", SCREEN_DEADLINE_S,
+             lambda: landed(comments, prompt_text))
+    except SystemExit as gave_up:
+        raise SystemExit(close_failed_window(listener, match, str(gave_up), len(prompt_text))) from None
     return how[0]
+
+
+def close_failed_window(listener: str, match: str, reason: str, length: int) -> str:
+    """Close a window whose paste never showed whole, and say that nothing was handed over.
+
+    The window used to stay open. A 4.5 KB `--command-file` of seventeen `&&`-joined waiver
+    commands lost its first ~200 characters in the paste, the helper exited "gave up", and the
+    agent still told the user the command was typed in. The user found a split holding a command
+    cut in the middle of a word, which no one could run. A window that does not hold the whole
+    command is not a hand-over, so it goes, and the message says so and shows what it held."""
+    try:
+        shown = screen_text(listener, match, "all").strip().splitlines()[-6:]
+    except SystemExit:
+        shown = []
+    try:
+        kitty(listener, "close-window", f"--match={match}")
+    except SystemExit:
+        pass
+    held = "\n".join("    " + line for line in shown) or "    (nothing could be read)"
+    return (f"NOT HANDED OVER: {reason}. The window ({match}) was closed, because it did not hold the "
+            f"whole {length}-character command. It held, at its end:\n{held}\n"
+            "Do not tell the user a command is waiting. Shorten the command (a loop instead of a "
+            "repeated chain) and hand it over again.")
 
 
 def open_window(title: str, cwd: str, comments: list[str], prompt_text: str, kind: str,
@@ -642,6 +668,7 @@ def selftest() -> int:
                 print(f"{'ok  ' if ok else 'FAIL'} {shell:4} status file of {command!r} -> {lines!r}")
     failures += command_file_selftest()
     failures += tall_block_selftest()
+    failures += failed_paste_selftest()
     failures += placement_selftest()
     failures += watch_selftest()
     print("selftest:", "PASS" if failures == 0 else f"{failures} FAILED")
@@ -823,6 +850,34 @@ def tall_block_selftest() -> int:
         failures += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {len(prompt_text)}-character command, {name}, {len(lines)} rows "
               f"in a {height}x{cols} window -> {got}")
+    return failures
+
+
+def failed_paste_selftest() -> int:
+    """A paste that never shows whole closes its window and says nothing was handed over."""
+    calls: list[tuple] = []
+    saved = {name: globals()[name] for name in ("paste_into", "kitty", "screen_text", "SCREEN_DEADLINE_S")}
+    globals().update(
+        paste_into=lambda listener, match, text: calls.append(("paste", match)),
+        kitty=lambda listener, *argv, stdin=None: calls.append(("kitty",) + argv) or "",
+        screen_text=lambda listener, match, extent="screen": "\xa0banon\xa0~\xa0n3 /cut/command && true'",
+        SCREEN_DEADLINE_S=0.0,
+    )
+    try:
+        paste_and_confirm("tcp:x", "id:139", ["# why"], "bash -c 'python3 /long/command && true'")
+        message = ""
+    except SystemExit as stop:
+        message = str(stop)
+    finally:
+        globals().update(saved)
+    failures = 0
+    for name, ok in (
+        ("the failed window is closed", ("kitty", "close-window", "--match=id:139") in calls),
+        ("the message says nothing was handed over", message.startswith("NOT HANDED OVER")),
+        ("the message shows what the window held", "n3 /cut/command" in message),
+    ):
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} failed paste: {name}")
     return failures
 
 

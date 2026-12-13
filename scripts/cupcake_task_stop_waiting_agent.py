@@ -79,7 +79,8 @@ message answers with "answer it and stop there".
 The message is read the way `no_product_work_before_tool_fix` reads it, through
 `cupcake_push_authorization.prompt_for_call` and that module's `prompt_text`: only a message the
 user typed counts, never assistant text, a system reminder or a task notification. When no typed
-message can be found (a compaction summary ends the walk), there is no override.
+message can be found (a compaction summary ends the walk, unless it was made inside the turn that
+message opened), there is no override.
 
 Fails open (prints nothing) on any other error, a subagent's call, or a transcript it cannot read.
 

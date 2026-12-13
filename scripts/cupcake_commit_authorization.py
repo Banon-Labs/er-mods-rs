@@ -43,8 +43,10 @@ commits that way in sessions a66cf759, 7d2f4a9b and e75d8996). So:
    entry whose parent is not in the file yet (written ahead of it) is stepped over, up to
    `HEAD_CANDIDATES` of them.
 
-Either way a transcript repeating an entry uuid is refused, the walk ends at a compaction summary or
-a root, and it stops at the first genuine typed prompt as `cupcake_push_authorization.prompt_text`
+Either way a transcript repeating an entry uuid is refused, the walk ends at a root or at a
+compaction summary (one made inside the turn the walk is in is crossed instead, and the prompt
+beyond it counts only when it opened that turn: `cupcake_push_authorization.cross_compaction`), and
+it stops at the first genuine typed prompt as `cupcake_push_authorization.prompt_text`
 defines one: a `type: user` entry with `origin.kind == "human"`, `promptSource` of `typed` or
 `queued`, not meta, not a compaction summary, not a sidechain; or a message the user typed while a
 turn was running, which reaches the chain only as an attachment with `attachment.type ==
@@ -377,7 +379,7 @@ def walk(start: dict, by_uuid) -> tuple[str, str, list[dict]] | None:
     was refused as "no message typed by the user since the conversation was last compacted", and the
     accepted suggestion right after the summary went unmentioned).
     """
-    node, seen, chain = start, set(), []
+    node, seen, chain, crossed = start, set(), [], False
     while True:
         uid = node.get("uuid")
         if uid in seen:
@@ -386,8 +388,16 @@ def walk(start: dict, by_uuid) -> tuple[str, str, list[dict]] | None:
         chain.append(node)
         text = shared.prompt_text(node)
         if text is not None and isinstance(uid, str):
+            if crossed:
+                # Session 1c016547: the user's `authorize commit` opened a turn, the
+                # harness compacted at its start, and the commit it paid for was refused.
+                shared.same_turn_or_refuse(node, chain, by_uuid, shared.COMPACTED)
             return uid, text, chain
         if node.get("type") == "user" and node.get("isCompactSummary"):
+            after = shared.cross_compaction(node, chain, seen, by_uuid)
+            if after is not None:
+                node, crossed = after, True
+                continue
             raise Refused(suggestion_reason(chain)
                           or "no message typed by the user since the conversation was last compacted")
         parent = node.get("parentUuid")

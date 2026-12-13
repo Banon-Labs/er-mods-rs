@@ -1167,6 +1167,16 @@ SPENT_VERDICT = (
 )
 
 
+def crate_targets(crates) -> list[str]:
+    """A target inside each named crate, so `--check --crate <c>` judges that crate.
+
+    `--check` used to read only `--target` and `--event`, so `--check --crate er-game-base` judged
+    no crate at all and printed the newest record in the log, a waiver for er-telemetry-core,
+    as `PROVEN`, while the guard refused every edit to er-game-base as `spent-by-commit`.
+    """
+    return [f"crates/{crate}/src/lib.rs" for crate in crates or ()]
+
+
 def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
     """Print one verdict line. `PROVEN` is the only one the policy opens on.
 
@@ -1406,6 +1416,11 @@ def selftest() -> int:
                 f"each of two waivers recorded together still opens its own crate ({crate})",
                 code == 0 and verdict.getvalue().strip().startswith(f"PROVEN waiver crate={crate} "),
             )
+        code, said = verdict_of(fake_repo, crate_targets(["third-crate"]))
+        ok(
+            "--check --crate judges that crate, not the newest record for another",
+            code == 1 and "third-crate" in said,
+        )
         code, said = verdict_of(fake_repo, ["crates/third-crate/src/lib.rs"])
         ok(
             "a crate no record names is unproven, whatever the log holds for others",
@@ -1952,7 +1967,7 @@ def main(argv: list[str]) -> int:
             REPO_ROOT, crate, rva, args.reference_image, reference_va, args.pattern
         )
     if args.check:
-        targets = list(args.target)
+        targets = list(args.target) + crate_targets(args.crate)
         if args.event:
             event = read_event(args.event)
             conflict = conflict_resolution_verdict(event)

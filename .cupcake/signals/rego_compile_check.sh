@@ -27,6 +27,7 @@ case "$event" in
 esac
 
 # Cupcake drops a discovered signal after 5 s, and a dropped signal is an allow. The reader keeps
-# its own work under 4.2 s.
-printf '%s' "$event" | timeout 4.8 python3 "$reader" --signal || true
+# its own work under 4.2 s counted from here, not from its own start: under load Python's startup
+# alone ate the slack, and `timeout 4.8` killed the reader before it said anything.
+printf '%s' "$event" | ER_REGO_CHECK_STARTED="$EPOCHREALTIME" timeout 4.8 python3 "$reader" --signal || true
 exit 0

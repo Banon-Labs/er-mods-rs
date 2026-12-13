@@ -2979,6 +2979,7 @@ name = "er-enemynpc-effects"
 version = "0.1.0"
 dependencies = [
  "eldenring",
+ "er-dinput-suppress-core",
  "er-game-base",
  "er-hook",
  "er-hotkey-config",
@@ -3040,6 +3041,7 @@ version = "0.1.0"
 dependencies = [
  "eldenring",
  "er-build-watermark-core",
+ "er-dinput-suppress-core",
  "er-game-base",
  "er-hook",
  "er-hotkey-config",
@@ -3308,6 +3310,7 @@ dependencies = [
  "er-cover-fade",
  "er-crash-logging-core",
  "er-d3d12-compositor",
+ "er-dinput-suppress-core",
  "er-game-base",
  "er-gfx",
  "er-hook",
@@ -3354,6 +3357,7 @@ dependencies = [
  "eldenring",
  "er-build-import-core",
  "er-build-import-runtime",
+ "er-dinput-suppress-core",
  "er-game-base",
  "er-gfx",
  "er-hook",

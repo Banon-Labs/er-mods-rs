@@ -1,14 +1,13 @@
 //! Read one save container slot's serialized `PlayerGameData`, and write it into a live
 //! `CS::ProfileSummary` record.
 //!
-//! Moved verbatim from er-quickload
-//! `experiments/startup_hooks/loading_cover/loading_cover_save_slot.rs`. It lives in the
-//! ProfileSummary crate because [`SerializedPlayerGameData::write_profile_summary_record`] is its
-//! terminal operation: everything above it -- the section walk, the `FACE` locator, the runtime
-//! `ChrAsm` reassembly, the plausibility score that picks the right `PlayerGameData` offset --
-//! exists to fill one record. The purely container-shaped half of the read (`slot_body`,
-//! `slot_saved_map`, the stat-block locator) already lives in `er-save-loader` and is delegated to
-//! below rather than re-implemented, so the two cannot drift.
+//! Moved from er-quickload `experiments/startup_hooks/loading_cover/loading_cover_save_slot.rs`.
+//! It lives in the ProfileSummary crate because
+//! [`SerializedPlayerGameData::write_profile_summary_record`] is its terminal operation: everything
+//! above it -- the section walk, the face-data and runtime `ChrAsm` reads -- exists to fill one
+//! record. The container-shaped half of the read (`slot_body`, `slot_saved_map`, and the
+//! `PlayerGameData` locator with its plausibility test and score) lives in `er-save-loader` and is
+//! delegated to below rather than re-implemented, so the two cannot drift.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -309,66 +308,31 @@ impl<'a> SerializedSaveSlot<'a> {
         (timer <= SAVE_INGAME_TIMER_TICKS_MAX).then_some(timer)
     }
 
-    fn face_magic_offsets(self) -> impl Iterator<Item = usize> + 'a {
-        self.body
-            .windows(SAVE_FACE_MAGIC.len())
-            .enumerate()
-            .filter_map(|(offset, window)| (window == SAVE_FACE_MAGIC).then_some(offset))
-            .take(SAVE_PGD_SCAN_LEADING_FACE_COUNT)
-    }
-
-    /// Locate this slot body's serialized `PlayerGameData`.
+    /// Locate this slot body's serialized `PlayerGameData`. Delegates to
+    /// `er_save_loader::bnd4::slot_player_game_data_offset`, the same delegation `saved_map()`
+    /// makes and for the same reason: that locator carries the host tests, and one copy cannot
+    /// drift from another.
     ///
-    /// Two candidate sources, one acceptance test ([`SerializedPlayerGameData::is_plausible_core`]
-    /// plus the best [`SerializedPlayerGameData::score`], both unchanged).
+    /// The locator has two candidate sources and one acceptance test. The first source is the
+    /// `0xa000..=0xa600` window before each leading `FACE` magic, an observation of one save's
+    /// layout that is too narrow: across the ten characters of one real container the true
+    /// PGD->FaceData delta ran `0x9d14..=0xa05c`, and the live default container's single
+    /// character sat at `0x959c`, so the window matched one of eleven. That is what made the
+    /// "Load Character from File" preview offer one row of ten (`slot_mask=0x8`, 2026-08-25) and
+    /// what made `save_bytes_have_any_character` call the live default save a
+    /// `native empty container`. The second source, ordered last, is the Rune Level invariant
+    /// from `er_save_loader::stats`, so a body the window already resolves keeps the offset it had.
+    /// Reproduce with `scripts/er-save-active-slots.py --deep <save>`.
     ///
-    /// The `0xa000..=0xa600` window before each leading `FACE` magic is an observation of one
-    /// save's layout, and it is too narrow. Across the ten characters of one real container the
-    /// true PGD->FaceData delta ran `0x9d14..=0xa05c`, and the live default container's single
-    /// character sat at `0x959c`, so the window matched one of eleven -- every other character read
-    /// as an empty slot. That is what made the "Load Character from File" preview offer one row of
-    /// ten (`slot_mask=0x8`, 2026-08-25) and what made `save_bytes_have_any_character` call the live
-    /// default save a `native empty container` while `scripts/dump-save-slots.py` and the game
-    /// itself both read a character out of it. Reproduce with
-    /// `scripts/er-save-active-slots.py --deep <save>`.
-    ///
-    /// So the Rune Level invariant is a candidate source too, borrowed from
-    /// `er_save_loader::stats` rather than re-implemented -- the same delegation `saved_map()`
-    /// makes, and for the same reason: that locator carries the host tests. It is additive and
-    /// ordered last, so a body the window already resolved keeps the exact offset it had (an equal
-    /// score does not displace the incumbent).
+    /// Until the delegation this crate kept its own copy of that locator. The host test
+    /// `tests/pgd_locator_equivalence.rs` keeps that copy and asserts both give the same offset.
     pub fn player_game_data(self) -> Option<SerializedPlayerGameData<'a>> {
-        let mut best: Option<SerializedPlayerGameData<'a>> = None;
-        let mut best_score = 0usize;
-        let consider = |offset: usize,
-                        best: &mut Option<SerializedPlayerGameData<'a>>,
-                        best_score: &mut usize| {
-            let candidate = SerializedPlayerGameData {
+        er_save_loader::bnd4::slot_player_game_data_offset(self.body).map(|offset| {
+            SerializedPlayerGameData {
                 body: self.body,
                 offset,
-            };
-            if !candidate.is_plausible_core() {
-                return;
             }
-            let score = candidate.score();
-            if score > *best_score {
-                *best_score = score;
-                *best = Some(candidate);
-            }
-        };
-        for face_offset in self.face_magic_offsets() {
-            let start = face_offset.saturating_sub(SAVE_PGD_FACE_DELTA_WINDOW_HIGH);
-            let stop = face_offset.saturating_sub(SAVE_PGD_FACE_DELTA_WINDOW_LOW);
-            for offset in start..=stop {
-                consider(offset, &mut best, &mut best_score);
-            }
-        }
-        if let Some(offset) = er_save_loader::stats::located_stat_block_offset(self.body)
-            .and_then(|stat_base| stat_base.checked_sub(SAVE_PGD_STAT_BASE_OFFSET))
-        {
-            consider(offset, &mut best, &mut best_score);
-        }
-        best
+        })
     }
 }
 
@@ -414,83 +378,12 @@ impl<'a> SerializedPlayerGameData<'a> {
         )
     }
 
-    fn name_units(&self) -> Option<Vec<u16>> {
-        let bytes = self.name_bytes()?;
-        Some(
-            bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|u| u16::from_le_bytes([u[0], u[1]]))
-                .take_while(|u| *u != 0)
-                .collect(),
-        )
-    }
-
-    fn has_real_name(&self) -> bool {
-        self.name_units().is_some_and(|units| {
-            !units.is_empty()
-                && units.iter().any(|u| *u != b'_' as u16)
-                && String::from_utf16(&units)
-                    .ok()
-                    .is_some_and(|s| s.chars().all(|c| !c.is_control()))
-        })
-    }
-
     fn stats(&self) -> Option<[u32; SAVE_PGD_STAT_COUNT]> {
         let mut stats = [0u32; SAVE_PGD_STAT_COUNT];
         for (index, stat) in stats.iter_mut().enumerate() {
             *stat = self.read_u32(SAVE_PGD_STAT_BASE_OFFSET + index * 4)?;
         }
         Some(stats)
-    }
-
-    fn is_plausible_core(&self) -> bool {
-        if self.offset + SAVE_PLAYER_GAME_DATA_MIN_SIZE > self.body.len() || !self.has_real_name() {
-            return false;
-        }
-        let Some(level) = self.read_u32(SAVE_PGD_LEVEL_OFFSET) else {
-            return false;
-        };
-        let Some(health) = self.read_u32(SAVE_PGD_HEALTH_OFFSET) else {
-            return false;
-        };
-        let Some(max_health) = self.read_u32(SAVE_PGD_MAX_HEALTH_OFFSET) else {
-            return false;
-        };
-        let Some(base_max_health) = self.read_u32(SAVE_PGD_BASE_MAX_HEALTH_OFFSET) else {
-            return false;
-        };
-        let Some(gender) = self.read_u8(SAVE_PGD_GENDER_OFFSET) else {
-            return false;
-        };
-        let Some(max_crimson) = self.read_u8(SAVE_PGD_MAX_CRIMSON_FLASK_OFFSET) else {
-            return false;
-        };
-        let Some(max_cerulean) = self.read_u8(SAVE_PGD_MAX_CERULEAN_FLASK_OFFSET) else {
-            return false;
-        };
-        let Some(stats) = self.stats() else {
-            return false;
-        };
-        (1..=713).contains(&level)
-            && (1..=100_000).contains(&health)
-            && (1..=100_000).contains(&max_health)
-            && (1..=100_000).contains(&base_max_health)
-            && health <= max_health
-            && base_max_health <= max_health
-            && gender <= 1
-            && max_crimson <= 14
-            && max_cerulean <= 14
-            && stats.iter().all(|stat| (1..=99).contains(stat))
-    }
-
-    fn score(&self) -> usize {
-        self.name_units().map_or(0, |units| units.len())
-            + self
-                .stats()
-                .map_or(0, |stats| stats.iter().filter(|stat| **stat > 0).count())
-            + usize::from(self.read_u32(SAVE_PGD_LEVEL_OFFSET).unwrap_or(0) > 0)
     }
 
     pub fn stats_text_utf16(&self) -> Option<Vec<u16>> {
