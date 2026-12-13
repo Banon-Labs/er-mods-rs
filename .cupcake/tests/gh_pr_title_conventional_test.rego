@@ -1,5 +1,5 @@
-# OPA unit tests for gh_pr_title_conventional.
-# Run with:
+# OPA unit tests for gh_pr_title_conventional: which title is the `gh pr` invocation's, and that
+# the verdict and message are the `pr_title_check` signal's. Run with:
 #   opa test .cupcake/system/commands.rego \
 #            .cupcake/policies/claude/gh_pr_title_conventional.rego \
 #     .cupcake/tests/gh_pr_title_conventional_test.rego
@@ -11,11 +11,49 @@ import data.cupcake.policies.claude.gh_pr_title_conventional as guard
 
 RULE := "ER-EFFECTS-PR-TITLE-CONVENTIONAL"
 
+# The verdicts come from the `pr_title_check` signal, which runs scripts/conventional-commit-subject.py
+# (its own cases are in `scripts/cupcake_pr_title_check.py --selftest`, and the engine with the real
+# signal in scripts/test-cupcake-policies.py). Here the signal is a fixture that refuses exactly
+# these titles, each one the checker refuses. That keeps the extraction honest: a test that allows
+# a command carrying one of them as another program's title fails if the policy reads that title.
+BAD_TITLES := [
+	"Cancel a local invasion that lands in the wrong place",
+	"make the thing work",
+	"no type here",
+	"untyped",
+	"feature(x): close but not a listed type",
+	"invasion warp: cancel a local invasion",
+	"feat:",
+	"push python-write guard fix",
+	"push it",
+	"bad",
+	"not typed",
+	"no type",
+	"first bad",
+	"second bad",
+	"an untyped subject",
+	# What a truncated read of a scoped title would yield (the heredoc cases below).
+	"fix",
+	"feat",
+]
+
+refusal_block(t) := concat("", [
+	"PRTITLE\trefused\t", t, "\n",
+	"[conventional-commit-subject] REFUSED -- this subject\n",
+	"  subject : '", t, "'\n",
+	"  problem : fixture refusal\n",
+])
+
+checker_signal := concat("", [refusal_block(t) | some t in BAD_TITLES])
+
 bash_event(cmd) := {
 	"hook_event_name": "PreToolUse",
 	"tool_name": "Bash",
 	"tool_input": {"command": cmd},
+	"signals": {"pr_title_check": checker_signal},
 }
+
+event_with_signal(cmd, signal) := object.union(bash_event(cmd), {"signals": {"pr_title_check": signal}})
 
 rule_ids(denials) := {d.rule_id | some d in denials}
 
@@ -418,4 +456,77 @@ test_a_bad_title_behind_a_shim_terminator_is_still_denied if {
 	cmd := concat("\n", [`cat > /tmp/x.md <<'EOF' it's one`, "it's (two", `EOF; gh pr create --title 'no type here'`])
 	titles_of(cmd) == {"no type here"}
 	denied(cmd)
+}
+
+# --- the verdict is the checker's ----------------------------------------------
+#
+# CI's `pr-title` job refused a title for `problem : subject is 128 characters; the limit is 100`
+# that the policy's own copy of the grammar had passed. The verdict now comes only from the signal
+# that runs CI's checker.
+
+long_title := "fix(check): the frida evidence wiring test waits on events, not a yield count, and the suite's children are judged, not cut down"
+
+long_refusal := concat("", [
+	"PRTITLE\trefused\t", long_title, "\n",
+	"[conventional-commit-subject] REFUSED -- this subject\n",
+	"  subject : \"", long_title, "\"\n",
+	"  problem : subject is 128 characters; the limit is 100\n",
+])
+
+test_deny_a_title_the_checker_refuses_for_length if {
+	cmd := concat("", [`gh pr edit 7 --title "`, long_title, `"`])
+	count(long_title) == 128
+	denials := guard.deny with input as event_with_signal(cmd, long_refusal)
+	some d in denials
+	d.rule_id == RULE
+	contains(d.reason, "problem : subject is 128 characters; the limit is 100")
+	contains(d.reason, concat("", ["title : ", long_title, "\n"]))
+}
+
+test_the_reason_quotes_the_checker_message if {
+	some r in reasons(`gh pr create --title "no type here"`)
+	contains(r, "[conventional-commit-subject] REFUSED -- this subject\n  subject : 'no type here'\n  problem : fixture refusal")
+}
+
+denied_event(event) if {
+	denials := guard.deny with input as event
+	RULE in rule_ids(denials)
+}
+
+# The checker could not run: the signal printed nothing, failed, or is absent.
+test_allow_when_the_signal_printed_nothing if {
+	not denied_event(event_with_signal(`gh pr create --title "no type here"`, ""))
+}
+
+test_allow_when_the_signal_failed if {
+	failure := {"error": "timed out", "exit_code": 124, "output": "", "success": false}
+	not denied_event(event_with_signal(`gh pr create --title "no type here"`, failure))
+}
+
+test_allow_when_there_is_no_signal if {
+	not denied_event({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": `gh pr create --title "no type here"`}})
+}
+
+# A title the checker accepts is allowed even where a stricter copy of the grammar would refuse
+# it: `Merge ...` is one of the checker's exemptions.
+test_allow_what_the_checker_accepts if {
+	cmd := `gh pr create --title "Merge branch 'main' into feature"`
+	not denied_event(event_with_signal(cmd, "PRTITLE\tok\tMerge branch 'main' into feature\n"))
+}
+
+# A refusal of another program's title, which the signal over-collects, refuses nothing.
+test_a_refusal_of_a_title_the_command_does_not_set_is_ignored if {
+	cmd := `python3 tool.py --title 'push it' && gh pr create --title "feat: typed"`
+	not denied(cmd)
+}
+
+# A title with a tab is looked up in the signal's escaped spelling.
+test_a_tab_in_a_title_is_looked_up_escaped if {
+	cmd := "gh pr create --title 'a\tb'"
+	denied_event(event_with_signal(cmd, "PRTITLE\trefused\ta\\tb\n[conventional-commit-subject] REFUSED -- this subject\n"))
+}
+
+# A refused block with no message line still refuses.
+test_a_refusal_with_no_message_still_denies if {
+	denied_event(event_with_signal(`gh pr create --title untyped`, "PRTITLE\trefused\tuntyped"))
 }

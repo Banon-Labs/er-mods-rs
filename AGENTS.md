@@ -905,6 +905,19 @@ no longer governs commits.
   and the footer
   `🤖 Written by Claude Code (<model>), authorized by @<gh api user -q .login>`. The PR-body guards
   refuse a body without them
+- Its title is the merge commit's subject, and CI's `pr-title` job runs
+  `scripts/conventional-commit-subject.py --subject "$PR_TITLE"` on it: a Conventional Commits
+  type, and 100 characters at most. CI once refused a 128-character title the local guard had
+  passed, because the guard kept its own copy of the type regex and checked no length. Now the
+  PreToolUse guard `.cupcake/policies/claude/gh_pr_title_conventional.rego`
+  (ER-EFFECTS-PR-TITLE-CONVENTIONAL) refuses a `gh pr create` or `gh pr edit` whose `--title`,
+  `-t`, `--title=` or `-t=` value that same checker refuses, and quotes the checker's message. The
+  policy picks the title of the `gh pr` invocation itself (not another program's `--title`, not a
+  heredoc body, and inside `bash -c '...'` too); the signal `.cupcake/signals/pr_title_check.sh`
+  (`scripts/cupcake_pr_title_check.py --selftest`) runs the checker's own `main` on every title
+  the command could set. A title the checker could not judge (no python, a timeout) is allowed.
+  Tested by `.cupcake/tests/gh_pr_title_conventional_test.rego` and the PR-title cases in
+  `scripts/test-cupcake-policies.py`
 <!-- END BEADS INTEGRATION -->
 
 ## Runtime-Affecting Refactor Feasibility
