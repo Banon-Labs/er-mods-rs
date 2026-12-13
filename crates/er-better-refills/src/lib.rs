@@ -14,9 +14,6 @@
 // target is unaffected: this allow does not exist there.
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
-#[cfg(windows)]
-mod crashlog;
-
 use std::{
     fmt,
     path::PathBuf,
@@ -116,7 +113,7 @@ fn log_message(args: fmt::Arguments<'_>) {
 ///
 /// Called by the Windows loader. Do not call directly.
 pub unsafe extern "system" fn DllMain(
-    module: *mut core::ffi::c_void,
+    _module: *mut core::ffi::c_void,
     reason: u32,
     _reserved: *mut core::ffi::c_void,
 ) -> i32 {
@@ -128,8 +125,7 @@ pub unsafe extern "system" fn DllMain(
         // else. Two boots were lost to one before this existed. See er_game_base::panic_report.
         er_game_base::panic_report::report_panics_to("er-better-refills", log_message);
         er_hook::set_hook_logger(log_message);
-        let module_base = module as usize;
-        START.call_once(|| spawn_better_refills_task(module_base));
+        START.call_once(spawn_better_refills_task);
     }
     DLL_MAIN_SUCCESS
 }
@@ -141,14 +137,10 @@ pub extern "C" fn er_better_refills_host_stub() -> i32 {
 }
 
 #[cfg(windows)]
-fn spawn_better_refills_task(module_base: usize) {
+fn spawn_better_refills_task() {
     let _ = std::thread::Builder::new()
         .name("er-better-refills".to_owned())
         .spawn(move || {
-            crashlog::install(module_base);
-            if crashlog::force_crash_requested() {
-                unsafe { crashlog::force_crash_for_smoke() };
-            }
             let mut attempts = 0_u64;
             // Bounded (2026-08-29): an unbounded `loop { yield_now() }` in two other shells starved the
             // wineserver and hung a whole boot -- see er_game_base::wait. Same shape, same fix.
