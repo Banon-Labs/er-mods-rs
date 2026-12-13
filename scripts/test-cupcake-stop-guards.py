@@ -1144,6 +1144,15 @@ CASES = [
         "neither ready_ask_needs_link nor the receiver guard may halt it",
     ),
     Case(
+        "ready_ask_merged_list_loop_poll.jsonl",
+        None,
+        "'I merged #761, #762 and #763 and cleaned up their worktrees. These seven are still "
+        "drafts, and each one merges once you mark it ready and its CI passes:' above a table "
+        "linking #764-#770, while a loop polls those seven. The settled state before the list "
+        "covers all three merged PRs, not only #761 beside the verb, so the pronoun points at the "
+        "linked seven and nothing may halt it",
+    ),
+    Case(
         "ready_ask_merged_pr_open_pr_no_link_no_poll.jsonl",
         "without a way to do it from this message",
         "a merged PR beside an open one: '... is already merged into main. #701 is a draft waiting "

@@ -146,23 +146,59 @@ SETTLED_AFTER_RE = re.compile(
     re.IGNORECASE,
 )
 SETTLED_BEFORE_RE = re.compile(
-    r"\b(?:already[\s-]+)?(?:merged|closed|landed|abandoned|superseded)\s+"
-    r"(?:(?:PR|pull\s+request|the)\s*)?$",
+    r"\b(?:already[\s-]+)?(?:merged|closed|landed|abandoned|superseded|shipped|finished|completed)"
+    r"\s*:?\s+(?:(?:PRs?|pull\s+requests?|the)\s*)?$",
+    re.IGNORECASE,
+)
+# What joins the PRs of one list: a comma, "and", "or", "plus", "&" or "/".
+LIST_JOIN_RE = re.compile(r"^\s*(?:,\s*(?:and\s+|or\s+|plus\s+)?|and\s+|or\s+|plus\s+|&\s*|/\s*)$",
+                          re.IGNORECASE)
+# What may follow the last PR of a list a verb before it settles without that PR opening a clause of
+# its own: the end, punctuation, a conjunction or a preposition ("I merged #12 and #13 into main").
+LIST_TAIL_RE = re.compile(
+    r"^\s*(?:$|[.,;:!?)\]|\-–—(]|(?:and|or|but|then|so|into|to|onto|on|in|for|after|before|with|"
+    r"from|via|as|today|yesterday|earlier|already|too|also|both|all)\b)",
     re.IGNORECASE,
 )
 
 
+def _ref_lists(text: str) -> list[list[re.Match]]:
+    """The PR references of `text`, grouped into lists: consecutive references joined only by a
+    comma, "and", "or", "plus", "&" or "/" form one group."""
+    groups: list[list[re.Match]] = []
+    for m in PR_REF_RE.finditer(text):
+        if groups and LIST_JOIN_RE.match(text[groups[-1][-1].end(): m.start()]):
+            groups[-1].append(m)
+        else:
+            groups.append([m])
+    return groups
+
+
 def settled_refs(text: str) -> list[Ref]:
     """The PRs `text` names as already merged or closed: "#12 (the fix) is already merged",
-    "#12 was closed", "I merged #12"."""
+    "#12 was closed", "I merged #12". A settled state before or after a list covers every PR in it:
+    "I merged #12, #13 and #14" settles all three. Judged one reference at a time, only the first
+    (right after the verb) was settled, so the other two stood in for the next sentence's "mark it
+    ready" and the guard halted on PRs the closer had reported merged."""
+    text = text or ""
     out: list[Ref] = []
-    for m in PR_REF_RE.finditer(text or ""):
-        if not (SETTLED_AFTER_RE.search(text[m.end():])
-                or SETTLED_BEFORE_RE.search(text[: m.start()])):
-            continue
-        for ref in refs_in(m.group(0)):
-            if ref not in out:
-                out.append(ref)
+    for group in _ref_lists(text):
+        after = SETTLED_AFTER_RE.search(text[group[-1].end():])
+        before = SETTLED_BEFORE_RE.search(text[: group[0].start()])
+        # "I merged #12, and #13 needs you to mark it ready": a reference followed by its own verb
+        # opens a new clause, so the list the verb before it settles ends one reference earlier.
+        members = group
+        if before and not after and len(group) > 1 and not LIST_TAIL_RE.match(
+                text[group[-1].end():]):
+            members = group[:-1]
+        for m in group:
+            whole = after or (before and m in members)
+            if not (whole or SETTLED_AFTER_RE.search(text[m.end():])
+                    or SETTLED_BEFORE_RE.search(text[: m.start()])):
+                continue
+            for ref in refs_in(m.group(0)):
+                if ref not in out:
+                    out.append(ref)
     return out
 
 
@@ -521,6 +557,14 @@ INCIDENT_699 = (
     + "".join(f"| https://github.com/Banon-Labs/er-mods-rs/pull/{n} | change {n} |\n"
               for n in (693, 694, 695, 696, 697, 698, 700))
 )
+# Three PRs named in one list as merged, then an ask whose pronoun points at the seven linked below.
+INCIDENT_761 = (
+    "I merged #761, #762 and #763 and cleaned up their worktrees. These seven are still drafts, and "
+    "each one merges once you mark it ready and its CI passes:\n\n"
+    "| PR | Change |\n|---|---|\n"
+    + "".join(f"| https://github.com/Banon-Labs/er-mods-rs/pull/{n} | change {n} |\n"
+              for n in range(764, 771))
+)
 
 
 def selftest() -> int:
@@ -551,6 +595,17 @@ def selftest() -> int:
         ("#699 is already merged. The other seven are drafts waiting for you to mark them ready.",
          [], False, []),
         ("I merged #699. Please mark the rest ready.", [], False, []),
+        # Every PR of a list a settled state governs is settled, not only the one beside the verb.
+        (INCIDENT_761, [], False, []),
+        ("I merged #761, #762 and #763. Please mark them ready.", [], False, []),
+        ("#761, #762 and #763 are merged. Please mark the rest ready.", [], False, []),
+        ("Merged: #761, #762, #763. These seven need you to mark them ready.", [], False, []),
+        # ...but a PR after the list that opens its own clause is not part of it.
+        ("I merged #761, and #762 needs you to mark it ready.", [], True, ["#762"]),
+        ("I merged #761 and #762 into main. #764 needs you to mark it ready.", [], True, ["#764"]),
+        # The same closer with an open PR named and not linked still halts on that PR alone.
+        ("I merged #761, #762 and #763 and cleaned up their worktrees. #764 is still a draft and "
+         "merges once you mark it ready.", [], True, ["#764"]),
         # A settled PR beside an open one: the open one still needs its link.
         ("#699 is merged, and #700 is waiting for you to mark it ready.", [], True, ["#700"]),
         ("#699 (the SteamAPI fix) was closed. #700 needs you to mark it ready.", [], True, ["#700"]),
