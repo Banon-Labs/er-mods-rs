@@ -246,12 +246,6 @@ pub(super) unsafe extern "system" fn save_redirect_ntqueryvolinfo_hook(
     ret
 }
 
-/// True under Wine/Proton (ntdll exports `wine_get_version`). The free-space overrides run only
-/// there; on native Windows they would mask a real disk-full.
-pub(crate) fn running_under_wine() -> bool {
-    unsafe { module_proc(b"ntdll.dll\0", b"wine_get_version\0") != HOOK_ORIGINAL_UNSET }
-}
-
 /// Resolve an export address from an already-loaded module (NUL-terminated ASCII names). 0 if the
 /// module isn't loaded or the export is absent.
 pub(super) unsafe fn module_proc(module_name: &[u8], proc_name: &[u8]) -> usize {
@@ -311,7 +305,9 @@ pub(crate) fn install_save_redirect_hooks() {
                 nt_query_volume_information_file: save_redirect_ntqueryvolinfo_hook as *mut c_void,
                 nt_create_file: save_ntcreatefile_diag_hook as *mut c_void,
             },
-            running_under_wine(),
+            // The free-space overrides run only under Wine/Proton; on native Windows they would
+            // mask a real disk-full.
+            er_game_base::wine::running_under_wine(),
             |name| kernel32_proc(name),
             |name| module_proc(b"shell32.dll\0", name),
             |name| module_proc(b"ntdll.dll\0", name),
