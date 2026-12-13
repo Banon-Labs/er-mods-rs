@@ -635,10 +635,7 @@ pub static PROFILE_CAM_LAST_FOV_BITS: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_GAITEM_RESET_RELEASED_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_GAITEM_RESET_INVOCATIONS: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_GAITEM_RESET_LAST_SLACK_BEFORE: AtomicUsize = AtomicUsize::new(0);
-pub static AUTO_CONFIRM_FRAME: AtomicUsize = AtomicUsize::new(0);
-pub static AUTO_CONFIRM_MODAL_SEEN: AtomicUsize = AtomicUsize::new(0);
 pub static LOAD_CORRECTNESS_DUMPED: AtomicUsize = AtomicUsize::new(0);
-pub static OBSERVE_T0_EMITTED: AtomicUsize = AtomicUsize::new(0);
 pub static SW_BP_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 
 // ---- migrated group: autoload_state, profile_render, system_quit, own_load_pump, constants (237 counters) ----
@@ -1391,8 +1388,6 @@ pub static TFC_AUTO_MENU_OPENED: AtomicUsize = AtomicUsize::new(0);
 pub static TFC_LOAD_VEC_WAIT_TICKS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_UPDATE_ORIG: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_UPDATE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static TFC_DRAIN_JOB: AtomicUsize = AtomicUsize::new(0);
-pub static TFC_DRAIN_TICKS: AtomicUsize = AtomicUsize::new(0);
 pub static FORCE_OFFLINE_BYTES_CLEARED: AtomicUsize = AtomicUsize::new(0);
 pub static PAB_ADVANCE_ORIG: AtomicUsize = AtomicUsize::new(0);
 pub static PAB_ADVANCE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
