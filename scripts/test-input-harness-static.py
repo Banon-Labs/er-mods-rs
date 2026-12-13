@@ -245,7 +245,13 @@ def test_continue_and_boot_view_timing_oracles_exist() -> None:
     assert "oracle_boot_view_present_cover_failures" in readiness_watch
     assert "boot_view_present_cover_failure" in readiness_watch
     assert "boot_view_pre_world_stop_failure" in readiness_watch
-    boot_progress = (REPO_ROOT / "crates/er-quickload/src/gpu_readback/boot_progress.rs").read_text()
+    # boot_progress.rs plus the owner modules it was split into (boot_progress/*.rs).
+    boot_progress_root = REPO_ROOT / "crates/er-quickload/src/gpu_readback"
+    boot_progress = "".join(
+        path.read_text()
+        for path in [boot_progress_root / "boot_progress.rs"]
+        + sorted((boot_progress_root / "boot_progress").glob("*.rs"))
+    )
     present_overlay = (REPO_ROOT / "crates/er-quickload/src/present_overlay.rs").read_text()
     assert "BOOT_VIEW_EPOCH_WORLD_LIVE.load(Ordering::SeqCst) == cur" in present_overlay
     assert "cur != 0" in present_overlay

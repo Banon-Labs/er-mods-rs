@@ -140,7 +140,7 @@ BLOCK_LOADSTATE_GETTER_VT_10_OFFSET	crates/er-title-flow/src/constants_moved.rs	
 BLOCK_LOADSTATE_PHASE_35_OFFSET	crates/er-title-flow/src/constants_moved.rs	0x35
 BLOCK_LOADSTATE_REQUEST_2C_OFFSET	crates/er-title-flow/src/constants_moved.rs	0x2c
 BONE_DATA_Q_OFFSET	crates/er-loading-portrait-core/src/portrait_lookat.rs	0x10
-BOOT_SYS_STEP_STATE_OFFSET	crates/er-quickload/src/gpu_readback/boot_progress.rs	0x40
+BOOT_SYS_STEP_STATE_OFFSET	crates/er-quickload/src/gpu_readback/boot_progress/loading_bar.rs	0x40
 CHRCTRL_DISABLE_MOVE_E9_OFFSET	crates/er-quickload/src/constants/render_handoff.rs	0xe9
 CLOSE_GATE_OFFSET	crates/er-crash-logging-core/src/hang.rs	0x11
 COMPONENT_GET_VALUE_VTABLE_SLOT_OFFSET	crates/er-quickload/src/constants/stats_panel_text.rs	0x8

@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 73 | 36,346 |
+| all ledgered source | 75 | 36,366 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -248,7 +248,7 @@ S10 and S11 are complete in-place module splits. R1 does not reopen their correc
 
 Reject a duplicate descriptor-guard extraction. Merged PR #272 already moved the descriptor-advance detour, byte-verified RVA/offset identities, and trampoline state into `er-scaleform-hooks`; its fresh-title proof recorded `oracle_scaleform_desc_guard_installed = 1`. The remaining `scaleform_descriptor_guard.rs` root wrapper is product policy: it retains attach-time ordering and turns the hook crate's installation result into product diagnostic logging. Moving that wrapper would be a different startup-policy change, not R24A's native mechanism move. The remaining R24 resource/message families stay independently executable.
 
-## Appendix A -- R1 current 73-file partition and caller ledger
+## Appendix A -- R1 current 75-file partition and caller ledger
 
 Every row below is a current source file. `Current partition` is the exact present owner/disposition; `Next node` is a future decision or implementation node and does not change present ownership.
 
@@ -263,7 +263,9 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `gating/runtime_modes.rs` | 49 | product runtime-mode policy | D1 |
 | `gpu_frame_timing.rs` | 394 | product diagnostic | `STAY` |
 | `gpu_readback.rs` | 16 | product GPU-readback facade | R4-R5 |
-| `gpu_readback/boot_progress.rs` | 2,371 | loading-bar, boot-cover, and product adapter families | R4-R5 |
+| `gpu_readback/boot_progress.rs` | 397 | product epoch/arming adapter: counter re-exports, load-epoch baselines, cover-window and own-menu rearm | `STAY` |
+| `gpu_readback/boot_progress/boot_cover.rs` | 1,419 | boot-cover family: release policy, absolute backstop, release fade, background cache, frame raster and composite | R27-R29 |
+| `gpu_readback/boot_progress/loading_bar.rs` | 575 | loading-bar family: phase walk, substep labels, displayed fill, strip geometry and text raster | em21 |
 | `gpu_readback/save_picker_overlay.rs` | 48 | product compatibility shim | R17 |
 | `input_block.rs` | 1,371 | product input ownership | `STAY` |
 | `input_trace.rs` | 897 | product diagnostic | `STAY` |
