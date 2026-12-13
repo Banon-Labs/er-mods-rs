@@ -340,46 +340,7 @@ pub unsafe fn read_bytes(addr: usize, out: &mut [u8]) -> bool {
 /// `.text` section is found. This is the bound for a fault-safe AOB scan; it makes
 /// signature-based function discovery version-agnostic (no hardcoded RVAs).
 pub fn module_text_range() -> Option<(usize, usize)> {
-    let base = game_module_base().ok()?;
-    unsafe {
-        // DOS header: e_lfanew (u32) at +0x3C -> PE header offset.
-        let mut w4 = [0u8; 4];
-        if !read_bytes(base + 0x3C, &mut w4) {
-            return None;
-        }
-        let pe = base + u32::from_le_bytes(w4) as usize;
-        let mut sig = [0u8; 4];
-        if !read_bytes(pe, &mut sig) || &sig != b"PE\0\0" {
-            return None;
-        }
-        // COFF file header at pe+4: NumberOfSections (u16) at +2, SizeOfOptionalHeader (u16) at +16.
-        let mut nsec = [0u8; 2];
-        let mut optsz = [0u8; 2];
-        if !read_bytes(pe + 6, &mut nsec) || !read_bytes(pe + 20, &mut optsz) {
-            return None;
-        }
-        let num_sections = u16::from_le_bytes(nsec) as usize;
-        let opt_size = u16::from_le_bytes(optsz) as usize;
-        // Section headers (40 bytes each) begin after the optional header.
-        let mut sec = pe + 24 + opt_size;
-        for _ in 0..num_sections.min(96) {
-            let mut hdr = [0u8; 40];
-            if !read_bytes(sec, &mut hdr) {
-                return None;
-            }
-            // name[0..8], VirtualSize[8..12], VirtualAddress[12..16].
-            if &hdr[0..8] == b".text\0\0\0" {
-                let vsize = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
-                let vaddr = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
-                if vaddr == 0 || vsize == 0 {
-                    return None;
-                }
-                return Some((base + vaddr, vsize));
-            }
-            sec += 40;
-        }
-        None
-    }
+    crate::pe::text_section(game_module_base().ok()?)
 }
 
 /// Fault-tolerant u16 read (None on unmapped memory).
@@ -564,6 +525,162 @@ pub fn module_backing(candidate: usize) -> Option<(String, usize)> {
 #[must_use]
 pub fn module_backing(_candidate: usize) -> Option<(String, usize)> {
     None
+}
+
+/// Loader pointers below this are never a valid PEB, loader block, list node or name buffer: user
+/// mode memory below 64 KiB is never mapped, on Windows or under Wine.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const MODULE_WALK_MIN_PTR: usize = 0x10000;
+/// `PEB::Ldr`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const PEB_LDR_OFFSET: usize = 0x18;
+/// `PEB_LDR_DATA::InMemoryOrderModuleList`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const PEB_LDR_IN_MEMORY_ORDER_LIST_OFFSET: usize = 0x20;
+/// A list node points at `LDR_DATA_TABLE_ENTRY + 0x10`; subtract to reach the entry.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LDR_ENTRY_IN_MEMORY_ORDER_LINKS_OFFSET: usize = 0x10;
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LDR_ENTRY_DLL_BASE_OFFSET: usize = 0x30;
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LDR_ENTRY_SIZE_OF_IMAGE_OFFSET: usize = 0x40;
+/// `BaseDllName` `UNICODE_STRING`: `Length` (u16, bytes) at +0x58, `Buffer` at +0x60.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LDR_ENTRY_BASE_DLL_NAME_OFFSET: usize = 0x58;
+#[cfg(all(windows, target_arch = "x86_64"))]
+const UNICODE_STRING_BUFFER_OFFSET: usize = 0x8;
+/// Most modules walked, so a corrupt or looping loader list cannot spin a fault handler.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const MODULE_WALK_MAX: usize = 512;
+/// Most UTF-16 units read for one module name.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const MODULE_NAME_MAX_WCHARS: usize = 260;
+
+/// The current thread's PEB pointer, `gs:[0x60]` (`TEB::ProcessEnvironmentBlock` on x86-64). Read
+/// directly so the module walk needs no ntdll or psapi call at fault time.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[inline(always)]
+fn current_peb() -> usize {
+    let peb: usize;
+    // SAFETY: a segment-relative load of an always-mapped TEB field; touches no stack and no flags.
+    unsafe {
+        core::arch::asm!(
+            "mov {peb}, gs:[0x60]",
+            peb = out(reg) peb,
+            options(nostack, preserves_flags),
+        );
+    }
+    peb
+}
+
+/// The loaded modules as `(base, size, name)`, walked from `PEB->Ldr->InMemoryOrderModuleList`.
+///
+/// Every read is fault-safe, so a torn or unmapped loader node ends the walk instead of faulting
+/// again inside a vectored handler. Empty when the loader chain cannot be read. Modules load over
+/// the process lifetime, so take a fresh snapshot per use.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[must_use]
+pub fn loaded_modules() -> Vec<(usize, usize, String)> {
+    let mut modules = Vec::new();
+    let peb = current_peb();
+    if peb < MODULE_WALK_MIN_PTR {
+        return modules;
+    }
+    let Some(ldr) = (unsafe { safe_read_usize(peb + PEB_LDR_OFFSET) }) else {
+        return modules;
+    };
+    if ldr < MODULE_WALK_MIN_PTR {
+        return modules;
+    }
+    let list_head = ldr + PEB_LDR_IN_MEMORY_ORDER_LIST_OFFSET;
+    let Some(mut node) = (unsafe { safe_read_usize(list_head) }) else {
+        return modules;
+    };
+    let mut count = 0usize;
+    while node != list_head && node >= MODULE_WALK_MIN_PTR && count < MODULE_WALK_MAX {
+        let entry = node - LDR_ENTRY_IN_MEMORY_ORDER_LINKS_OFFSET;
+        let base = unsafe { safe_read_usize(entry + LDR_ENTRY_DLL_BASE_OFFSET) }.unwrap_or(0);
+        let size = unsafe { safe_read_usize(entry + LDR_ENTRY_SIZE_OF_IMAGE_OFFSET) }
+            .map(|value| value & 0xffff_ffff)
+            .unwrap_or(0);
+        if base != 0 && size != 0 {
+            modules.push((base, size, read_module_base_name(entry)));
+        }
+        let Some(next) = (unsafe { safe_read_usize(node) }) else {
+            break;
+        };
+        if next == node {
+            break;
+        }
+        node = next;
+        count += 1;
+    }
+    modules
+}
+
+/// Host and non-x86-64 stub: no loader to walk.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[must_use]
+pub fn loaded_modules() -> Vec<(usize, usize, String)> {
+    Vec::new()
+}
+
+/// A module's `BaseDllName`, read one guarded unit at a time so a torn buffer only truncates it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn read_module_base_name(entry: usize) -> String {
+    let name_field = entry + LDR_ENTRY_BASE_DLL_NAME_OFFSET;
+    let len_bytes = unsafe { safe_read_u16(name_field) }.unwrap_or(0) as usize;
+    let Some(buffer) = (unsafe { safe_read_usize(name_field + UNICODE_STRING_BUFFER_OFFSET) })
+    else {
+        return String::new();
+    };
+    if buffer < MODULE_WALK_MIN_PTR || len_bytes == 0 {
+        return String::new();
+    }
+    let wchars = (len_bytes / core::mem::size_of::<u16>()).min(MODULE_NAME_MAX_WCHARS);
+    let mut units = Vec::with_capacity(wchars);
+    for index in 0..wchars {
+        match unsafe { safe_read_u16(buffer + index * core::mem::size_of::<u16>()) } {
+            Some(unit) => units.push(unit),
+            None => break,
+        }
+    }
+    // Lossy only affects a diagnostic label, and must not error at fault time.
+    String::from_utf16_lossy(&units)
+}
+
+/// `(name, offset)` for the first module in `modules` whose `[base, base + size)` holds `addr`.
+#[must_use]
+pub fn module_for_addr(addr: usize, modules: &[(usize, usize, String)]) -> Option<(&str, usize)> {
+    modules.iter().find_map(|(base, size, name)| {
+        addr.checked_sub(*base)
+            .filter(|offset| *offset < *size)
+            .map(|offset| (name.as_str(), offset))
+    })
+}
+
+#[cfg(test)]
+mod module_for_addr_tests {
+    use super::module_for_addr;
+
+    #[test]
+    fn an_address_maps_to_the_module_holding_it() {
+        let modules = vec![
+            (0x1_4000_0000, 0x5dfd600, "eldenring.exe".to_owned()),
+            (0x7ff8_0000_0000, 0x1000, "ntdll.dll".to_owned()),
+        ];
+        assert_eq!(
+            module_for_addr(0x1_4000_1234, &modules),
+            Some(("eldenring.exe", 0x1234))
+        );
+        assert_eq!(
+            module_for_addr(0x7ff8_0000_0fff, &modules),
+            Some(("ntdll.dll", 0xfff))
+        );
+        // One past the end, and below every base.
+        assert_eq!(module_for_addr(0x7ff8_0000_1000, &modules), None);
+        assert_eq!(module_for_addr(0x1000, &modules), None);
+    }
 }
 
 /// Whether the UTF-16 string at `ptr` is exactly `ascii`, terminator included.

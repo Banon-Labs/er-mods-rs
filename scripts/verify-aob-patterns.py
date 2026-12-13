@@ -43,8 +43,9 @@ The note on `.text`
 -------------------
 The image carries two sections named `.text`: the real code at 0x140001000, and an Arxan tail at
 the very top.  Every runtime scanner in this repo resolves the section by walking the PE section
-table and returning the first `.text` (`er_game_base::mem::module_text_range`, and
-`find_text_section` in er-quickload's crashlog), so that is the range scanned here.
+table and returning the first `.text` (`er_game_base::pe::text_section`, which
+`er_game_base::mem::module_text_range` and er-quickload's anti-anti-debug scan both call), so that
+is the range scanned here.
 
 Usage
     python3 scripts/verify-aob-patterns.py                 # everything

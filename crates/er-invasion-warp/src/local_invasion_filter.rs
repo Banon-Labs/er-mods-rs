@@ -659,32 +659,19 @@ fn resolve_ersc_abi() -> Option<&'static ersc::Abi> {
 /// module, MinHook or Frida) and read as a stranger. An unreadable module fails.
 #[cfg(windows)]
 fn module_identity_holds(base: usize) -> bool {
-    /// `IMAGE_DOS_HEADER::e_lfanew`.
-    const PE_LFANEW: usize = 0x3c;
-    /// `IMAGE_NT_HEADERS::FileHeader::TimeDateStamp`.
-    const PE_TIME_DATE_STAMP: usize = 8;
-    /// `IMAGE_NT_HEADERS::OptionalHeader::AddressOfEntryPoint`.
-    const PE_ENTRY_POINT: usize = 24 + 16;
-    /// `IMAGE_NT_HEADERS::OptionalHeader::SizeOfImage`.
-    const PE_SIZE_OF_IMAGE: usize = 24 + 56;
     /// Recorded identity, or 0 before the first successful read (folded identities are never 0).
     static IDENTITY: AtomicUsize = AtomicUsize::new(0);
 
-    let Some(lfanew) = (unsafe { er_game_base::mem::safe_read_usize(base + PE_LFANEW) }) else {
+    let Some(fields) = er_game_base::pe::header_fields(base) else {
         return false;
     };
-    let nt = base + (lfanew & 0xffff_ffff);
-    let read = |offset: usize| unsafe { er_game_base::mem::safe_read_usize(nt + offset) };
-    let (Some(stamp), Some(entry), Some(size)) = (
-        read(PE_TIME_DATE_STAMP),
-        read(PE_ENTRY_POINT),
-        read(PE_SIZE_OF_IMAGE),
-    ) else {
-        return false;
-    };
+    let (stamp, entry, size) = (
+        fields.timestamp as usize,
+        fields.entry_point as usize,
+        fields.size_of_image as usize,
+    );
     // Folded into one word so it fits one atomic.
-    let identity =
-        (stamp & 0xffff_ffff) ^ ((entry & 0xffff_ffff) << 16) ^ ((size & 0xffff_ffff) << 32);
+    let identity = stamp ^ (entry << 16) ^ (size << 32);
     let identity = if identity == 0 { 1 } else { identity };
     match IDENTITY.compare_exchange(0, identity, Ordering::SeqCst, Ordering::SeqCst) {
         Ok(_) => true,

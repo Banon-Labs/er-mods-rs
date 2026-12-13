@@ -436,12 +436,6 @@ fn av_object_probe(label: &str, ptr: usize, base: usize) -> String {
     }
 }
 
-/// PE optional-header offsets (PE32+). `e_lfanew` (DOS header) points at the NT headers;
-/// the optional header starts 24 bytes past that (4-byte signature + 20-byte file header),
-/// and `SizeOfImage` sits at optional-header +0x38.
-const PE_E_LFANEW_OFFSET: usize = 0x3c;
-const PE_OPTIONAL_HEADER_FROM_NT: usize = 24;
-const PE_SIZE_OF_IMAGE_IN_OPTIONAL: usize = 0x38;
 /// Fallback extent when `SizeOfImage` cannot be read; only bounds self-frame attribution.
 const SELF_DLL_SIZE_FALLBACK: usize = 0x0400_0000;
 
@@ -452,16 +446,8 @@ pub(crate) fn record_self_dll_base(base: usize) {
         return;
     }
     SELF_DLL_BASE.store(base, Ordering::SeqCst);
-    let size = unsafe { safe_read_usize(base + PE_E_LFANEW_OFFSET) }
-        .map(|v| v & 0xffff_ffff)
-        .and_then(|e_lfanew| {
-            unsafe {
-                safe_read_usize(
-                    base + e_lfanew + PE_OPTIONAL_HEADER_FROM_NT + PE_SIZE_OF_IMAGE_IN_OPTIONAL,
-                )
-            }
-            .map(|v| v & 0xffff_ffff)
-        })
+    let size = er_game_base::pe::size_of_image(base)
+        .map(|size| size as usize)
         .filter(|&s| s != 0)
         .unwrap_or(SELF_DLL_SIZE_FALLBACK);
     SELF_DLL_SIZE.store(size, Ordering::SeqCst);

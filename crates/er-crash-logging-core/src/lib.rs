@@ -16,7 +16,7 @@ use std::{
 };
 
 #[cfg(windows)]
-use er_game_base::mem::{safe_read_u8, safe_read_u16, safe_read_u32, safe_read_usize};
+use er_game_base::mem::{safe_read_u8, safe_read_u32, safe_read_usize};
 
 mod hang;
 // Only the Windows fault path calls into it; on the host only its tests do.
@@ -453,8 +453,6 @@ const CREATE_ALWAYS: u32 = 2;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
 #[cfg(windows)]
 const INVALID_HANDLE_VALUE: isize = -1;
-#[cfg(windows)]
-const PE_TIMEDATESTAMP_FROM_NT: usize = 0x08;
 
 #[cfg(windows)]
 const STACK_TRACE_FRAMES_TO_SKIP: u32 = 2;
@@ -468,21 +466,10 @@ const STACK_SCAN_MAX_FRAMES: usize = 32;
 const STACK_RAW_QWORDS: usize = 8;
 #[cfg(windows)]
 pub(crate) const MIN_VALID_PTR: usize = 0x10000;
-#[cfg(windows)]
-const PE_E_LFANEW_OFFSET: usize = 0x3c;
-#[cfg(windows)]
-const PE_OPTIONAL_HEADER_FROM_NT: usize = 24;
-#[cfg(windows)]
-const PE_SIZE_OF_IMAGE_IN_OPTIONAL: usize = 0x38;
 
-/// Byte offset of `DataDirectory[0]` inside a PE32+ optional header.
-#[cfg(windows)]
-const PE_DATA_DIRECTORY_IN_OPTIONAL: usize = 0x70;
-/// `DataDirectory` index of the Import Address Table, and the size of one entry.
+/// `DataDirectory` index of the Import Address Table.
 #[cfg(windows)]
 const PE_IAT_DIRECTORY_INDEX: usize = 12;
-#[cfg(windows)]
-const PE_DATA_DIRECTORY_ENTRY_SIZE: usize = 8;
 /// Most anomalous IAT slots to name individually. A bulk wild write into `.idata` corrupts
 /// hundreds; naming them all would bury the record, and the count is what distinguishes a bulk
 /// write from a single targeted overwrite. The count is always reported, capped or not.
@@ -793,25 +780,14 @@ fn record_self_module(base: usize) {
         return;
     }
     SELF_MODULE_BASE.store(base, Ordering::SeqCst);
-    let size = unsafe { pe_size_of_image(base) }.unwrap_or(SELF_DLL_SIZE_FALLBACK);
+    let size = pe_size_of_image(base).unwrap_or(SELF_DLL_SIZE_FALLBACK);
     SELF_MODULE_SIZE.store(size, Ordering::SeqCst);
 }
 
+/// `SizeOfImage` of the module at `base`, zero included; `None` when the headers are not PE.
 #[cfg(windows)]
-unsafe fn pe_size_of_image(base: usize) -> Option<usize> {
-    if unsafe { safe_read_u16(base) }? != 0x5a4d {
-        return None;
-    }
-    let e_lfanew = unsafe { safe_read_usize(base + PE_E_LFANEW_OFFSET) }? & 0xffff_ffff;
-    if e_lfanew > 0x1000 {
-        return None;
-    }
-    let nt = base + e_lfanew;
-    if unsafe { safe_read_usize(nt) }? & 0xffff_ffff != 0x0000_4550 {
-        return None;
-    }
-    let optional = nt + PE_OPTIONAL_HEADER_FROM_NT;
-    unsafe { safe_read_usize(optional + PE_SIZE_OF_IMAGE_IN_OPTIONAL) }.map(|v| v & 0xffff_ffff)
+fn pe_size_of_image(base: usize) -> Option<usize> {
+    er_game_base::pe::size_of_image(base).map(|size| size as usize)
 }
 
 /// Nested `crash_vectored_handler` entries the re-entrancy latch refused.
@@ -1398,7 +1374,7 @@ fn write_module_inventory(reason: &str) {
     let modules = loaded_modules();
     let _ = writeln!(out, "module_count={}", modules.len());
     for (base, size, name) in &modules {
-        let stamp = unsafe { pe_timedatestamp(*base) }.unwrap_or(0);
+        let stamp = er_game_base::build_id::pe_timestamp(*base).unwrap_or(0);
         let _ = writeln!(
             out,
             "module_entry base=0x{base:x} size=0x{size:x} pe_timestamp=0x{stamp:08x} name={name}"
@@ -1462,7 +1438,7 @@ fn iat_slots_holding(modules: &[(usize, usize, String)], wanted: usize) -> Strin
     let mut scanned = 0usize;
     let mut modules_scanned = 0usize;
     for (base, _, name) in modules {
-        let Some((rva, size)) = (unsafe { pe_iat_directory(*base) }) else {
+        let Some((rva, size)) = pe_iat_directory(*base) else {
             continue;
         };
         if size == 0 {
@@ -1499,12 +1475,12 @@ fn iat_anomalies(modules: &[(usize, usize, String)]) -> String {
     let Some(base) = main_module_base(modules) else {
         return String::from("[main module not in the loader list]");
     };
-    let Some((rva, size)) = (unsafe { pe_iat_directory(base) }) else {
+    let Some((rva, size)) = pe_iat_directory(base) else {
         return String::from("[no IAT data directory]");
     };
     // The executable's own extent, for the inside-the-image test below. Falling back to the
     // loader's reported size keeps the test live even if the PE header is unreadable.
-    let image_size = unsafe { pe_size_of_image(base) }.unwrap_or_else(|| {
+    let image_size = pe_size_of_image(base).unwrap_or_else(|| {
         modules
             .iter()
             .find(|(module_base, _, _)| *module_base == base)
@@ -1595,7 +1571,7 @@ fn caller_site_bytes(modules: &[(usize, usize, String)]) -> String {
     let Some(base) = main_module_base(modules) else {
         return String::from("[main module not in the loader list]");
     };
-    let image_size = unsafe { pe_size_of_image(base) }.unwrap_or(0);
+    let image_size = pe_size_of_image(base).unwrap_or(0);
     let mut frames = [std::ptr::null_mut::<c_void>(); STACK_TRACE_FRAME_COUNT];
     let captured = unsafe {
         RtlCaptureStackBackTrace(
@@ -1723,22 +1699,7 @@ fn iat_export_mismatches(modules: &[(usize, usize, String)]) -> String {
 /// `(dll name rva, ILT rva, IAT rva)` for each import descriptor of the image at `base`.
 #[cfg(windows)]
 unsafe fn pe_import_descriptors(base: usize) -> Option<Vec<(usize, usize, usize)>> {
-    if unsafe { safe_read_u16(base) }? != 0x5a4d {
-        return None;
-    }
-    let e_lfanew = unsafe { safe_read_usize(base + PE_E_LFANEW_OFFSET) }? & 0xffff_ffff;
-    if e_lfanew > 0x1000 {
-        return None;
-    }
-    let nt = base + e_lfanew;
-    if unsafe { safe_read_usize(nt) }? & 0xffff_ffff != 0x0000_4550 {
-        return None;
-    }
-    let entry = nt
-        + PE_OPTIONAL_HEADER_FROM_NT
-        + PE_DATA_DIRECTORY_IN_OPTIONAL
-        + PE_IMPORT_DIRECTORY_INDEX * PE_DATA_DIRECTORY_ENTRY_SIZE;
-    let dir = unsafe { safe_read_u32(entry) }? as usize;
+    let dir = er_game_base::pe::data_directory(base, PE_IMPORT_DIRECTORY_INDEX)?.0 as usize;
     if dir == 0 {
         return None;
     }
@@ -1819,28 +1780,12 @@ fn fault_site_bytes(rip: usize, modules: &[(usize, usize, String)]) -> String {
 
 /// `(rva, size)` of the image's Import Address Table directory.
 #[cfg(windows)]
-unsafe fn pe_iat_directory(base: usize) -> Option<(usize, usize)> {
-    if unsafe { safe_read_u16(base) }? != 0x5a4d {
-        return None;
-    }
-    let e_lfanew = unsafe { safe_read_usize(base + PE_E_LFANEW_OFFSET) }? & 0xffff_ffff;
-    if e_lfanew > 0x1000 {
-        return None;
-    }
-    let nt = base + e_lfanew;
-    if unsafe { safe_read_usize(nt) }? & 0xffff_ffff != 0x0000_4550 {
-        return None;
-    }
-    let entry = nt
-        + PE_OPTIONAL_HEADER_FROM_NT
-        + PE_DATA_DIRECTORY_IN_OPTIONAL
-        + PE_IAT_DIRECTORY_INDEX * PE_DATA_DIRECTORY_ENTRY_SIZE;
-    let rva = unsafe { safe_read_u32(entry) }? as usize;
-    let size = unsafe { safe_read_u32(entry + 4) }? as usize;
+fn pe_iat_directory(base: usize) -> Option<(usize, usize)> {
+    let (rva, size) = er_game_base::pe::data_directory(base, PE_IAT_DIRECTORY_INDEX)?;
     if rva == 0 {
         return None;
     }
-    Some((rva, size))
+    Some((rva as usize, size as usize))
 }
 
 /// The base of the process's own executable, taken from the loader list rather than
@@ -1851,22 +1796,6 @@ fn main_module_base(modules: &[(usize, usize, String)]) -> Option<usize> {
         .iter()
         .find(|(_, _, name)| name.to_ascii_lowercase().ends_with(".exe"))
         .map(|(base, _, _)| *base)
-}
-
-#[cfg(windows)]
-unsafe fn pe_timedatestamp(base: usize) -> Option<u32> {
-    if unsafe { safe_read_u16(base) }? != 0x5a4d {
-        return None;
-    }
-    let e_lfanew = unsafe { safe_read_usize(base + PE_E_LFANEW_OFFSET) }? & 0xffff_ffff;
-    if e_lfanew > 0x1000 {
-        return None;
-    }
-    let nt = base + e_lfanew;
-    if unsafe { safe_read_usize(nt) }? & 0xffff_ffff != 0x0000_4550 {
-        return None;
-    }
-    unsafe { safe_read_u32(nt + PE_TIMEDATESTAMP_FROM_NT) }
 }
 
 /// Write a postmortem minidump next to the text log.
@@ -2234,110 +2163,11 @@ pub(crate) fn module_tag(addr: usize, modules: &[(usize, usize, String)]) -> Str
         .unwrap_or_default()
 }
 
+// The loader walk and the address-to-module lookup live in er-game-base, shared with er-quickload.
+#[cfg(windows)]
+use er_game_base::mem::loaded_modules;
 #[cfg(any(windows, test))]
-fn module_for_addr(addr: usize, modules: &[(usize, usize, String)]) -> Option<(&str, usize)> {
-    modules.iter().find_map(|(base, size, name)| {
-        addr.checked_sub(*base)
-            .filter(|offset| *offset < *size)
-            .map(|offset| (name.as_str(), offset))
-    })
-}
-
-#[cfg(windows)]
-const PEB_LDR_OFFSET: usize = 0x18;
-#[cfg(windows)]
-const PEB_LDR_IN_MEMORY_ORDER_LIST_OFFSET: usize = 0x20;
-#[cfg(windows)]
-const LDR_ENTRY_IN_MEMORY_ORDER_LINKS_OFFSET: usize = 0x10;
-#[cfg(windows)]
-const LDR_ENTRY_DLL_BASE_OFFSET: usize = 0x30;
-#[cfg(windows)]
-const LDR_ENTRY_SIZE_OF_IMAGE_OFFSET: usize = 0x40;
-#[cfg(windows)]
-const LDR_ENTRY_BASE_DLL_NAME_OFFSET: usize = 0x58;
-#[cfg(windows)]
-const UNICODE_STRING_BUFFER_OFFSET: usize = 0x8;
-#[cfg(windows)]
-const MODULE_WALK_MAX: usize = 512;
-#[cfg(windows)]
-const MODULE_NAME_MAX_WCHARS: usize = 260;
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[inline(always)]
-fn current_peb() -> usize {
-    let peb: usize;
-    unsafe {
-        core::arch::asm!(
-            "mov {peb}, gs:[0x60]",
-            peb = out(reg) peb,
-            options(nostack, preserves_flags),
-        );
-    }
-    peb
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) fn loaded_modules() -> Vec<(usize, usize, String)> {
-    let mut modules = Vec::new();
-    let peb = current_peb();
-    if peb < MIN_VALID_PTR {
-        return modules;
-    }
-    let Some(ldr) = (unsafe { safe_read_usize(peb + PEB_LDR_OFFSET) }) else {
-        return modules;
-    };
-    let list_head = ldr + PEB_LDR_IN_MEMORY_ORDER_LIST_OFFSET;
-    let Some(mut node) = (unsafe { safe_read_usize(list_head) }) else {
-        return modules;
-    };
-    let mut count = 0usize;
-    while node != list_head && node >= MIN_VALID_PTR && count < MODULE_WALK_MAX {
-        let entry = node - LDR_ENTRY_IN_MEMORY_ORDER_LINKS_OFFSET;
-        let base = unsafe { safe_read_usize(entry + LDR_ENTRY_DLL_BASE_OFFSET) }.unwrap_or(0);
-        let size = unsafe { safe_read_usize(entry + LDR_ENTRY_SIZE_OF_IMAGE_OFFSET) }
-            .map(|v| v & 0xffff_ffff)
-            .unwrap_or(0);
-        if base != 0 && size != 0 {
-            modules.push((base, size, read_module_base_name(entry)));
-        }
-        let Some(next) = (unsafe { safe_read_usize(node) }) else {
-            break;
-        };
-        if next == node {
-            break;
-        }
-        node = next;
-        count += 1;
-    }
-    modules
-}
-
-#[cfg(all(windows, not(target_arch = "x86_64")))]
-pub(crate) fn loaded_modules() -> Vec<(usize, usize, String)> {
-    Vec::new()
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn read_module_base_name(entry: usize) -> String {
-    let name_field = entry + LDR_ENTRY_BASE_DLL_NAME_OFFSET;
-    let len_bytes = unsafe { safe_read_u16(name_field) }.unwrap_or(0) as usize;
-    let Some(buffer) = (unsafe { safe_read_usize(name_field + UNICODE_STRING_BUFFER_OFFSET) })
-    else {
-        return String::new();
-    };
-    if buffer < MIN_VALID_PTR || len_bytes == 0 {
-        return String::new();
-    }
-    let wchars = (len_bytes / std::mem::size_of::<u16>()).min(MODULE_NAME_MAX_WCHARS);
-    let mut units = Vec::with_capacity(wchars);
-    for index in 0..wchars {
-        match unsafe { safe_read_u16(buffer + index * std::mem::size_of::<u16>()) } {
-            Some(unit) => units.push(unit),
-            None => break,
-        }
-    }
-    String::from_utf16_lossy(&units)
-}
+use er_game_base::mem::module_for_addr;
 
 #[cfg(test)]
 mod tests {

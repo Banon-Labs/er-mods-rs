@@ -22,28 +22,11 @@ pub(crate) static ANTI_ANTIDEBUG_CHECKS: &[(&str, &str)] = &[
 ];
 /// Pattern wildcard token.
 pub(crate) const PATTERN_WILDCARD: &str = "??";
-/// PE header field offsets used to locate the .text section at the live module base.
-pub(crate) const PE_DOS_LFANEW_OFFSET: usize = 0x3c;
-pub(crate) const PE_FILE_NUM_SECTIONS_OFFSET: usize = 0x6;
-pub(crate) const PE_FILE_SIZE_OPT_HEADER_OFFSET: usize = 0x14;
-pub(crate) const PE_OPT_HEADER_OFFSET: usize = 0x18;
-pub(crate) const PE_SECTION_HEADER_SIZE: usize = 0x28;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub(crate) const PE_SECTION_NAME_LEN: usize = 8;
-pub(crate) const PE_SECTION_VSIZE_OFFSET: usize = 0x8;
-pub(crate) const PE_SECTION_VADDR_OFFSET: usize = 0xc;
-/// The executable section name we scan/patch.
-pub(crate) const PE_TEXT_SECTION_NAME: &[u8] = b".text";
 /// Once-guard for the anti-anti-debug patch (0 = not yet applied).
 pub(crate) use er_telemetry_core::counters::ANTI_ANTIDEBUG_APPLIED;
 pub(crate) const ANTI_ANTIDEBUG_NOT_APPLIED: usize = 0;
 pub(crate) const ANTI_ANTIDEBUG_STEP: usize = 1;
 pub(crate) const ANTI_ANTIDEBUG_COUNT_INIT: usize = 0;
-/// Masks to extract u32/u16 PE header fields from an 8-byte read.
-pub(crate) const PE_U32_MASK: usize = 0xffff_ffff;
-pub(crate) const PE_U16_MASK: usize = 0xffff;
-/// First section index for the .text scan.
-pub(crate) const PE_SECTION_SCAN_START: usize = 0;
 /// Current-process pseudo-handle (-1) for FlushInstructionCache, + whole-process flush size.
 pub(crate) const ER_CURRENT_PROCESS_PSEUDO_HANDLE: isize = -1;
 pub(crate) const FLUSH_WHOLE_PROCESS_SIZE: usize = 0;

@@ -34,23 +34,6 @@ const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
 #[cfg(windows)]
 const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 
-/// `IMAGE_DOS_HEADER::e_lfanew` -- offset of the offset to the NT headers.
-#[cfg(windows)]
-const DOS_HEADER_LFANEW_OFFSET: usize = 0x3c;
-
-/// `IMAGE_NT_HEADERS::FileHeader::TimeDateStamp`, past the 4-byte `PE\0\0` signature and the
-/// two `IMAGE_FILE_HEADER` fields (`Machine`, `NumberOfSections`) that precede it.
-#[cfg(windows)]
-const NT_HEADERS_TIMESTAMP_OFFSET: usize = 8;
-
-/// `MZ`, little-endian.
-#[cfg(windows)]
-const DOS_SIGNATURE: u16 = 0x5a4d;
-
-/// `PE\0\0`, little-endian.
-#[cfg(windows)]
-const NT_SIGNATURE: u32 = 0x0000_4550;
-
 /// Longest path `GetModuleFileNameW` is asked to return. A DLL loaded from deeper than this
 /// degrades to the truncated tail rather than to nothing.
 #[cfg(windows)]
@@ -150,23 +133,7 @@ pub fn own_module() -> Option<(usize, String)> {
 /// this game's module list carry obvious non-dates like `0xfb84bf00`.
 #[cfg(windows)]
 pub fn pe_timestamp(module_base: usize) -> Option<u32> {
-    // SAFETY: every read below goes through the fault-safe reader, which validates the address
-    // via `ReadProcessMemory` instead of dereferencing it.
-    unsafe {
-        if crate::mem::safe_read_u16(module_base)? != DOS_SIGNATURE {
-            return None;
-        }
-        let lfanew = crate::mem::safe_read_i32(module_base + DOS_HEADER_LFANEW_OFFSET)?;
-        if lfanew <= 0 {
-            return None;
-        }
-        let nt = module_base.checked_add(lfanew as usize)?;
-        let signature = crate::mem::safe_read_i32(nt)? as u32;
-        if signature != NT_SIGNATURE {
-            return None;
-        }
-        Some(crate::mem::safe_read_i32(nt + NT_HEADERS_TIMESTAMP_OFFSET)? as u32)
-    }
+    crate::pe::timestamp(module_base)
 }
 
 #[cfg(not(windows))]
