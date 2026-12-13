@@ -274,6 +274,34 @@ def compile_set(root: str, writes: dict[str, str], deadline: float) -> tuple[int
         return int(data.get("rc", 1)), str(data.get("output") or ""), str(data.get("dir") or "")
 
 
+# The file being checked, for the line `on_terminate` prints when `timeout 4.8` stops the reader.
+CHECKING: list[str] = [""]
+
+
+def budget_left(now: float | None = None) -> float:
+    """Seconds of the 4.2 s budget left, counted from when the signal wrapper started the reader
+    (`ER_REGO_CHECK_STARTED`, bash's `$EPOCHREALTIME`), not from this point. The budget used to
+    start here, after Python's startup and imports, which under the push suite's load took the
+    wrapper's whole 0.6 s of slack: `timeout 4.8` then killed the reader before it printed, and the
+    empty answer was an allow (`budget:` in test-rego-compile-check-signal.py, pre-push on a
+    machine at load 80)."""
+    now = time.time() if now is None else now
+    try:
+        started = float(os.environ.get("ER_REGO_CHECK_STARTED", ""))
+    except ValueError:
+        return DEADLINE_SECONDS
+    return DEADLINE_SECONDS - max(0.0, now - started)
+
+
+def on_terminate(_signum, _frame) -> None:
+    """`timeout` sends SIGTERM at 4.8 s: answer `unchecked` rather than nothing, which is an allow
+    the caller cannot tell from a pass."""
+    shown = CHECKING[0] or "<the .rego write>"
+    sys.stdout.write(f"REGOCHECK\tunchecked\t{shown}\nthe check timed out\n")
+    sys.stdout.flush()
+    os._exit(0)
+
+
 def judge(event: dict) -> str:
     writes = proposed_writes(event)
     by_root: dict[str, dict[str, str]] = {}
@@ -287,9 +315,10 @@ def judge(event: dict) -> str:
         if rel.split(os.sep, 1)[0] not in JUDGED_TOP:
             continue  # the engine scans only policies/ and system/
         by_root.setdefault(root, {})[rel] = content
-    deadline = time.monotonic() + DEADLINE_SECONDS
+    deadline = time.monotonic() + budget_left()
     for root, rels in by_root.items():
         shown = os.path.join(root, sorted(rels)[0])
+        CHECKING[0] = shown
         try:
             rc, output, tmpdir = compile_set(root, rels, deadline)
             if rc == 0:
@@ -350,6 +379,18 @@ def selftest() -> int:
     if apply_edits("a", [{"old_string": "z", "new_string": "c"}]) is not None:
         bad += 1
         print("FAIL apply_edits missing anchor", file=sys.stderr)
+    saved_start = os.environ.get("ER_REGO_CHECK_STARTED")
+    for started, now, want in (("100.0", 101.5, DEADLINE_SECONDS - 1.5), ("100.0", 110.0, DEADLINE_SECONDS - 10.0),
+                               ("", 5.0, DEADLINE_SECONDS)):
+        os.environ["ER_REGO_CHECK_STARTED"] = started
+        got = budget_left(now)
+        if abs(got - want) > 1e-9:
+            bad += 1
+            print(f"FAIL budget_left(started={started!r}, now={now}) = {got}, want {want}", file=sys.stderr)
+    if saved_start is None:
+        os.environ.pop("ER_REGO_CHECK_STARTED", None)
+    else:
+        os.environ["ER_REGO_CHECK_STARTED"] = saved_start
     print("cupcake_rego_compile_check selftest:", "OK" if not bad else f"{bad} failure(s)")
     return 1 if bad else 0
 
@@ -368,6 +409,7 @@ def main() -> int:
         return selftest()
     if argv and argv[0] != "--signal":
         return shim(argv)
+    signal.signal(signal.SIGTERM, on_terminate)
     raw = sys.stdin.read()
     try:
         event = json.loads(raw or "{}")
