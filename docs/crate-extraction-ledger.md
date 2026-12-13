@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 75 | 36,366 |
+| all ledgered source | 75 | 36,295 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -160,7 +160,7 @@ somebody's in-flight edit.
 | `trace/menu_trace_hooks.rs` | 1,910 | stale-RVA call-site closure |
 | `own_stepper/bootstrap_drive.rs` | 861 | stale-RVA call-site closure |
 | `continue_load/slot_resolution.rs` | 752 | stale-RVA call-site closure |
-| `trace/menu_constructor_capture.rs` | 1,337 | stale-RVA call-site closure |
+| `trace/menu_constructor_capture.rs` | 1,327 | stale-RVA call-site closure |
 | `startup_hooks.rs` | 92 | dead-counter census |
 
 The rows sum to 477 against a net +476; one file elsewhere gave a line back.
@@ -259,13 +259,13 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `continue_load/product_continue.rs` | 902 | product continue/load policy | D5 |
 | `continue_load/slot_resolution.rs` | 752 | product slot-resolution policy | D5 and R14 |
 | `gating.rs` | 9 | product re-export facade | D1 |
-| `gating/env_flags.rs` | 296 | product gate policy | D1 |
+| `gating/env_flags.rs` | 289 | product gate policy | D1 |
 | `gating/runtime_modes.rs` | 49 | product runtime-mode policy | D1 |
 | `gpu_frame_timing.rs` | 394 | product diagnostic | `STAY` |
 | `gpu_readback.rs` | 16 | product GPU-readback facade | R4-R5 |
 | `gpu_readback/boot_progress.rs` | 397 | product epoch/arming adapter: counter re-exports, load-epoch baselines, cover-window and own-menu rearm | `STAY` |
 | `gpu_readback/boot_progress/boot_cover.rs` | 1,419 | boot-cover family: release policy, absolute backstop, release fade, background cache, frame raster and composite | R27-R29 |
-| `gpu_readback/boot_progress/loading_bar.rs` | 575 | loading-bar family: phase walk, substep labels, displayed fill, strip geometry and text raster | em21 |
+| `gpu_readback/boot_progress/loading_bar.rs` | 568 | loading-bar family: phase walk, substep labels, displayed fill, strip geometry and text raster | em21 |
 | `gpu_readback/save_picker_overlay.rs` | 48 | product compatibility shim | R17 |
 | `input_block.rs` | 1,371 | product input ownership | `STAY` |
 | `input_trace.rs` | 897 | product diagnostic | `STAY` |
@@ -301,7 +301,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `startup_hooks/loading_cover/profile_table_gfx_files.rs` | 938 | Scaleform resource and profile-table families | D2 and R24 |
 | `startup_hooks/loading_cover/scaleform_descriptor_guard.rs` | 50 | Scaleform descriptor guard | R8 |
 | `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,076 | title-flow and product modal families | R22 |
-| `startup_hooks/loading_cover/title_resources_stats_text.rs` | 2,007 | Scaleform resource, title, and product families | R22 and R24 |
+| `startup_hooks/loading_cover/title_resources_stats_text.rs` | 1,960 | Scaleform resource, title, and product families | R22 and R24 |
 | `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 765 | title message-box and Scaleform families | R22 and R24 |
 | `startup_hooks/loading_cover/window_reconfig_observer.rs` | 16 | window-observation/final-geometry family | R9 |
 | `startup_hooks/quit_menu/build_url_backdrop.rs` | 4 | product re-export facade: moved to `er_quit_menu_core::build_url_backdrop` with the link field it attests | R18 |
@@ -326,7 +326,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `startup_hooks/save_picker/save_picker_os_dialog.rs` | 19 | compatibility shim | R17-R18 |
 | `startup_hooks/save_picker/save_picker_surface.rs` | 149 | picker surface routing adapter | R17-R18 |
 | `trace.rs` | 10 | trace facade | `STAY` |
-| `trace/menu_constructor_capture.rs` | 1,337 | menu constructor capture family | `STAY` |
+| `trace/menu_constructor_capture.rs` | 1,327 | menu constructor capture family | `STAY` |
 | `trace/menu_trace_hooks.rs` | 1,910 | title reload and menu trace families | R21, then `STAY` |
 | `trace/native_result_map_hooks.rs` | 816 | native result-map hook family | `STAY` |
 

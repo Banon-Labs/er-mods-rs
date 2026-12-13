@@ -436,10 +436,6 @@ pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_LASTHASH;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_LASTSLOT;
 /// RT-readback oracle sampling interval in draw frames (a readback is a GPU->CPU stall).
 pub const LOOKAT_RT_SAMPLE_INTERVAL: usize = 8;
-/// Gate for the ProfileSelect load flow (see `profile_select_load_flow_enabled`). Off: the
-/// ProfileSelect flow cannot get a window to navigate Load-Game, because the only reliable menu
-/// open also commits Continue.
-pub const PROFILE_SELECT_LOAD_FLOW_ENABLED: bool = false;
 /// `MarkProfileIndexAsUsed` (0x140262260), `fn(summary, slot)`: sets
 /// `ProfileSummary->saveSlotsStates[slot] = true` (the `bool[10]` at `ProfileSummary+0x8` that the
 /// refresh `FUN_1409abcd0` gates each slot's portrait render on). The live ProfileLoadDialog's

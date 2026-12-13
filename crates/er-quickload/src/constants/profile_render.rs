@@ -277,10 +277,6 @@ pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_INWORLD_ARMED_DISARM_COU
 /// A genuine in-world switch arms with the player present (0). The time-based disarm applies only
 /// to 1, so it never cancels a genuine switch whose old world lingers.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT;
-/// Latch (0/1): we drove menuData+0x5d=1 to walk the child past 18 and are holding it until the child
-/// leaves step 18, then we clear it -- a lingering 0x5d re-requests quit-to-title ~4s after the reload
-/// commits (er-title-flow constants_return_title.rs:5-11), bouncing the freshly-loaded world back to title.
-pub(crate) use er_telemetry_core::counters::ENDING_REQUEST_SET;
 /// Runtime semaphore: >0 == the recovery fired (SET menuData+0x5d=1 at an mms18 stall) this run.
 pub(crate) use er_telemetry_core::counters::ENDING_REQUEST_SET_COUNT;
 /// The MoveMapStep pointer as resolved by write_oracle each telemetry write (the game task's own

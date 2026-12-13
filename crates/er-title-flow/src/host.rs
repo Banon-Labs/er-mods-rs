@@ -51,7 +51,6 @@ pub struct TitleFlowHost {
     pub force_profile_render_enabled: fn() -> bool,
     pub native_profile_capture_enabled: fn() -> bool,
     pub product_autoload_enabled: fn() -> bool,
-    pub profile_select_load_flow_enabled: fn() -> bool,
     pub title_accept_byte_gate_enabled: fn() -> bool,
     pub title_proceed_gate_enabled: fn() -> bool,
     pub pab_advance_enabled: fn() -> bool,
@@ -84,7 +83,6 @@ pub struct TitleFlowHost {
     pub scan_dialog_for_loadgame: unsafe fn(usize, usize) -> (Option<usize>, Option<usize>),
     pub resolve_menu_system_save_load: unsafe fn(usize) -> Option<usize>,
     // --- product continue/load drivers -----------------------------------------------
-    pub fire_product_title_load_action: unsafe fn(MenuActionNode, usize, u64, i32),
     pub product_continue_action_ready:
         unsafe fn(&ProductCoreAutoloadReady, usize, usize, i32) -> bool,
     pub product_continue_autoload_tick:
@@ -92,7 +90,6 @@ pub struct TitleFlowHost {
     pub native_fullread_tick: unsafe fn(usize, usize, u64),
     pub resolve_active_load_slot: unsafe fn(i32) -> i32,
     pub mark_tfc_forced_continue_handoff: fn(),
-    pub own_stepper_enter_s2_phase: fn(usize),
     pub own_stepper_stage2: unsafe fn(usize, usize, usize, i32, u64, usize),
     pub own_load_switch_reload_fire: unsafe fn(usize, usize, usize, i32, u64) -> bool,
     // --- map-mount / blockres trace helpers ------------------------------------------
@@ -171,13 +168,6 @@ unsafe fn default_scan_dialog_for_loadgame(
 unsafe fn default_resolve_menu_system_save_load(_base: usize) -> Option<usize> {
     None
 }
-unsafe fn default_fire_product_title_load_action(
-    _action: MenuActionNode,
-    _base: usize,
-    _tick: u64,
-    _slot: i32,
-) {
-}
 unsafe fn default_product_continue_action_ready(
     _ready: &ProductCoreAutoloadReady,
     _base: usize,
@@ -209,7 +199,6 @@ fn default_map_mount_guard_flip_tick(_in_world: bool, _mms_step: i32, _sf: i64) 
 unsafe fn default_resolve_active_load_slot(configured: i32) -> i32 {
     configured
 }
-fn default_own_stepper_enter_s2_phase(_phase: usize) {}
 unsafe fn default_own_stepper_stage2(
     _owner: usize,
     _base: usize,
@@ -253,7 +242,6 @@ impl TitleFlowHost {
             force_profile_render_enabled: default_gate_off,
             native_profile_capture_enabled: default_gate_off,
             product_autoload_enabled: default_gate_off,
-            profile_select_load_flow_enabled: default_gate_off,
             title_accept_byte_gate_enabled: default_gate_off,
             title_proceed_gate_enabled: default_gate_off,
             pab_advance_enabled: default_gate_off,
@@ -272,13 +260,11 @@ impl TitleFlowHost {
             decode_thunk_hop: default_decode_thunk_hop,
             scan_dialog_for_loadgame: default_scan_dialog_for_loadgame,
             resolve_menu_system_save_load: default_resolve_menu_system_save_load,
-            fire_product_title_load_action: default_fire_product_title_load_action,
             product_continue_action_ready: default_product_continue_action_ready,
             product_continue_autoload_tick: default_product_continue_autoload_tick,
             native_fullread_tick: default_native_fullread_tick,
             resolve_active_load_slot: default_resolve_active_load_slot,
             mark_tfc_forced_continue_handoff: default_unit,
-            own_stepper_enter_s2_phase: default_own_stepper_enter_s2_phase,
             own_stepper_stage2: default_own_stepper_stage2,
             own_load_switch_reload_fire: default_own_load_switch_reload_fire,
             blockres_stalecap_fix_enabled: default_gate_off,
@@ -361,9 +347,6 @@ pub(crate) fn native_profile_capture_enabled() -> bool {
 pub(crate) fn product_autoload_enabled() -> bool {
     (host().product_autoload_enabled)()
 }
-pub(crate) fn profile_select_load_flow_enabled() -> bool {
-    (host().profile_select_load_flow_enabled)()
-}
 pub(crate) fn title_accept_byte_gate_enabled() -> bool {
     (host().title_accept_byte_gate_enabled)()
 }
@@ -445,14 +428,6 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
 pub(crate) unsafe fn resolve_menu_system_save_load(base: usize) -> Option<usize> {
     unsafe { (host().resolve_menu_system_save_load)(base) }
 }
-pub(crate) unsafe fn fire_product_title_load_action(
-    action: MenuActionNode,
-    base: usize,
-    tick: u64,
-    slot: i32,
-) {
-    unsafe { (host().fire_product_title_load_action)(action, base, tick, slot) }
-}
 pub(crate) unsafe fn product_continue_action_ready(
     ready: &ProductCoreAutoloadReady,
     base: usize,
@@ -479,9 +454,6 @@ pub(crate) unsafe fn resolve_active_load_slot(configured: i32) -> i32 {
 }
 pub(crate) fn mark_tfc_forced_continue_handoff() {
     (host().mark_tfc_forced_continue_handoff)()
-}
-pub(crate) fn own_stepper_enter_s2_phase(phase: usize) {
-    (host().own_stepper_enter_s2_phase)(phase)
 }
 pub(crate) unsafe fn own_stepper_stage2(
     owner: usize,
