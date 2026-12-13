@@ -6,8 +6,8 @@
 //! The product's builder hook is installed late (from the recurring game task), so a dialog built
 //! before it, or in a run where it never arms (telemetry-only, standalone er-telemetry), is never
 //! counted. This detects a displayed dialog from live game RAM instead: a fault-safe,
-//! vtable-gated address-space scan (the pattern
-//! `title_binding::scan_for_owner` uses for the title owner) finds an object whose
+//! vtable-gated address-space scan (`heap_scan::scan_readable`, the walk
+//! `title_binding::scan_for_owner` also uses for the title owner) finds an object whose
 //! first qword is the base MessageBoxDialog vtable or the SaveRetryDialog subclass
 //! vtable, then confirms it is genuinely on screen (not tearing down) with the same
 //! `closing_latch`/`state` fields the product's own `blocking_modal_present` uses.
@@ -17,7 +17,6 @@
 //! (`er-oracle-dialog-active.on`, default off); no cross-dependency on the other
 //! read/ oracles.
 
-use core::ffi::c_void;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use er_game_base::mem::{safe_read_i32, safe_read_u8, safe_read_usize, vtable_in_game_image};
@@ -79,12 +78,8 @@ const CS_MENU_MAN_DIALOG_FLAG_104_OFFSET: usize = 0x104;
 /// grid) dialog layout. Build-time flag; clear semantics unverified.
 const CS_MENU_MAN_DIALOG_FLAG_340_OFFSET: usize = 0x340;
 
-// --- owner-scan tuning (ported from title_binding.rs / er-input-harness
-// title_scan.rs). ---
-/// One `ReadProcessMemory` per 64 KiB keeps the address-space walk fast.
-const SCAN_CHUNK: usize = 0x10000;
-/// Upper scan bound (top of the 47-bit user address space).
-const SCAN_MAX: usize = 1usize << 47;
+// --- dialog-scan tuning (the walk itself is `super::heap_scan::scan_readable`, shared with
+// title_binding.rs). ---
 /// Lowest plausible heap/image pointer -- filters null + small sentinels.
 const HEAP_LO: usize = 0x10000;
 /// Write-ticks to skip between full rescans while no active dialog is cached. A
@@ -97,40 +92,8 @@ const SCAN_THROTTLE: u64 = 4;
 const MARKER: &str = "er-oracle-dialog-active.on";
 const OUT_FILE: &str = "er-oracle-dialog-active.jsonl";
 
-const CURRENT_PROCESS: isize = -1;
-const MEM_COMMIT: u32 = 0x1000;
-const PAGE_NOACCESS: u32 = 0x01;
-const PAGE_GUARD: u32 = 0x100;
-
 static CACHED_DIALOG: AtomicUsize = AtomicUsize::new(0);
 static SCAN_COUNTDOWN: AtomicU64 = AtomicU64::new(0);
-
-/// Windows `MEMORY_BASIC_INFORMATION` (x64). Declared with the documented layout so
-/// `repr(C)` places `region_size` at +0x18 exactly like the OS struct.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MemoryBasicInformation {
-    base_address: usize,
-    allocation_base: usize,
-    allocation_protect: u32,
-    partition_id: u16,
-    region_size: usize,
-    state: u32,
-    protect: u32,
-    mem_type: u32,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn VirtualQuery(addr: *const c_void, buf: *mut MemoryBasicInformation, len: usize) -> usize;
-    fn ReadProcessMemory(
-        process: isize,
-        base_address: *const c_void,
-        buffer: *mut c_void,
-        size: usize,
-        bytes_read: *mut usize,
-    ) -> i32;
-}
 
 /// Marker gate, checked once and cached (0 = unknown, 1 = off, 2 = on).
 fn enabled() -> bool {
@@ -227,50 +190,6 @@ fn validate_active(obj: usize, base: usize) -> Option<ActiveDialog> {
     })
 }
 
-/// Scan one already-`ReadProcessMemory`-loaded 64 KiB chunk for a live dialog: a
-/// qword equal to either dialog vtable whose object then passes `validate_active`.
-/// Fault-safe: the bulk read never faults, and the field cross-checks use
-/// `safe_read_*`.
-fn scan_chunk(
-    want_a: usize,
-    want_b: usize,
-    base: usize,
-    addr: usize,
-    len: usize,
-    buf: &mut [u8],
-) -> Option<ActiveDialog> {
-    let mut read: usize = 0;
-    let ok = unsafe {
-        ReadProcessMemory(
-            CURRENT_PROCESS,
-            addr as *const c_void,
-            buf.as_mut_ptr() as *mut c_void,
-            len,
-            &mut read,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let word = core::mem::size_of::<usize>();
-    let usable = read.min(len) & !(word - 1);
-    let mut i = 0usize;
-    while i + word <= usable {
-        let val = usize::from_ne_bytes(buf[i..i + word].try_into().ok()?);
-        // `val != 0` is not paranoia about null vtables: `game_data_addr` answers 0 for an address
-        // with no mapping on the running build, and without this guard a refused `want` would turn
-        // every zeroed qword in the address space into a candidate.
-        if val != 0
-            && (val == want_a || val == want_b)
-            && let Some(d) = validate_active(addr + i, base)
-        {
-            return Some(d);
-        }
-        i += word;
-    }
-    None
-}
-
 /// Bounded, fault-safe full address-space walk for a currently-displayed dialog.
 /// Only called on the throttle boundary while no active dialog is cached.
 fn scan_for_dialog(base: usize) -> Option<ActiveDialog> {
@@ -286,42 +205,22 @@ fn scan_for_dialog(base: usize) -> Option<ActiveDialog> {
         SAVE_RETRY_DIALOG_VTABLE_RVA,
         "SAVE_RETRY_DIALOG_VTABLE_RVA",
     );
-    let mut buf = vec![0u8; SCAN_CHUNK];
-    let mut address: usize = 0;
-    while address < SCAN_MAX {
-        let mut info: MemoryBasicInformation = unsafe { core::mem::zeroed() };
-        let queried = unsafe {
-            VirtualQuery(
-                address as *const c_void,
-                &mut info,
-                core::mem::size_of::<MemoryBasicInformation>(),
-            )
-        };
-        if queried == 0 {
-            break;
-        }
-        let region_base = info.base_address;
-        let size = info.region_size;
-        let next = region_base.saturating_add(size);
-        let readable = info.state == MEM_COMMIT && info.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0;
-        // The object must be large enough to hold the fields we cross-check.
-        if readable && size >= MSGBOX_BUTTON_COUNT_25E8_OFFSET + core::mem::size_of::<i32>() {
-            let mut region_off = 0usize;
-            while region_off < size {
-                let chunk = (size - region_off).min(SCAN_CHUNK);
-                let chunk_base = region_base + region_off;
-                if let Some(hit) = scan_chunk(want_a, want_b, base, chunk_base, chunk, &mut buf) {
-                    return Some(hit);
-                }
-                region_off = region_off.saturating_add(chunk);
+    // A live dialog: a qword equal to either dialog vtable whose object then passes
+    // `validate_active` (fault-safe `safe_read_*` field cross-checks). The region must be large
+    // enough to hold the fields we cross-check.
+    super::heap_scan::scan_readable(
+        MSGBOX_BUTTON_COUNT_25E8_OFFSET + core::mem::size_of::<i32>(),
+        |addr, val| {
+            // `val != 0` is not paranoia about null vtables: `game_data_addr` answers 0 for an
+            // address with no mapping on the running build, and without this guard a refused
+            // `want` would turn every zeroed qword in the address space into a candidate.
+            if val != 0 && (val == want_a || val == want_b) {
+                validate_active(addr, base)
+            } else {
+                None
             }
-        }
-        if next <= address {
-            break;
-        }
-        address = next;
-    }
-    None
+        },
+    )
 }
 
 /// Resolve the currently-displayed dialog: re-validate the cached pointer cheaply

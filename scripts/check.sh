@@ -2120,7 +2120,7 @@ python3 "$repo_root/scripts/verify-prologue-masks.py" --selftest
 # matches twice, or not at all, turns a feature off with no refusal to log.
 # It was red on three stale `guarded: False` pins claiming that three needle scans lacked a
 # zero-needle guard. All three guards do exist and `return None` before any scan runs
-# (er-telemetry-core title_binding.rs:200, er-input-harness title_scan.rs:125, er-title-flow
+# (er-telemetry-core title_binding.rs:119, er-input-harness title_scan.rs:125, er-title-flow
 # profile_select_flow.rs:1011) -- and, checked at head, the same commit shipped both the guards and
 # the pins contradicting them. Pins corrected; no source defect.
 # Deliberately wired without `--require-images`, so a checkout that lacks the gitignored image

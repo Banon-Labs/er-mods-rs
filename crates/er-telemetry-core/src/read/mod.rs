@@ -2,8 +2,8 @@
 //!
 //! Each oracle is a self-contained, independently marker-gated module that does
 //! only fault-safe `ReadProcessMemory` reads (via `er_game_base::mem::safe_read_*`)
-//! plus, for the title-owner resolver, a bounded `VirtualQuery` address-space
-//! walk. No hooks, no MinHook trampolines, no D3D12 device/queue/command-list
+//! plus, for the title-owner and active-dialog resolvers, one shared bounded
+//! `VirtualQuery` address-space walk (`heap_scan`). No hooks, no MinHook trampolines, no D3D12 device/queue/command-list
 //! touch, no game-code / vtable-fn calls -- so they are safe to run while
 //! RenderDoc is capturing (RPM/VirtualQuery never touch the GPU device or call
 //! game code).
@@ -21,6 +21,8 @@
 mod dialog_active;
 #[cfg(windows)]
 mod epoch;
+#[cfg(windows)]
+mod heap_scan;
 #[cfg(windows)]
 mod stream_overlap;
 #[cfg(windows)]
