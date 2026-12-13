@@ -633,6 +633,37 @@ def main() -> int:
             _, out = ask_then_push(sb, reply, f"toolu_bx{i}")
             expect(f"several phrases with other text deny: {i}", out, "DENIED")
 
+        # --- `authorize commit` among the phrases: the user's paste both guards refused --------
+        c = Chain()
+        c.human(f"authorize {sb.tip}\nauthorize {sb.other_tip}\n\nauthorize commit")
+        c.use("toolu_c1", PUSH)
+        expect("phrases with `authorize commit`: the first tip's push", sb.run(c, "toolu_c1", PUSH),
+               "AUTHORIZED")
+        c.result("toolu_c1", "pushed")
+        c.use("toolu_c2", OTHER)
+        expect("phrases with `authorize commit`: the second tip's push",
+               sb.run(c, "toolu_c2", OTHER), "AUTHORIZED")
+        c.result("toolu_c2", "pushed")
+        c.use("toolu_c3", PUSH)
+        expect("phrases with `authorize commit`: each sha still pays for one push",
+               sb.run(c, "toolu_c3", PUSH), "DENIED", "already spent")
+        _, out = ask_then_push(sb, f'<pasted_content id="9">\nauthorize commit\nauthorize {sb.tip}\n'
+                               '</pasted_content id="9">', "toolu_c4")
+        expect("phrases with `authorize commit` in one paste count", out, "AUTHORIZED")
+        _, out = ask_then_push(sb, "authorize commit", "toolu_c5")
+        expect("`authorize commit` alone pays for no push, and says so", out, "DENIED",
+               "authorizes a commit but no push")
+        for i, reply in enumerate([
+                f"authorize {sb.tip}\nauthorize commit\nthanks",
+                f"ok\nauthorize {sb.tip}\nauthorize commit",
+                f"authorize {sb.tip}\nauthorize commit please",
+                f"authorize {sb.tip}\nauthorize commits",
+                f'go\n<pasted_content id="a">\nauthorize {sb.tip}\nauthorize commit\n'
+                '</pasted_content id="a">']):
+            _, out = ask_then_push(sb, reply, f"toolu_cx{i}")
+            expect(f"phrases with `authorize commit` and other text deny: {i}", out, "DENIED",
+                   "not an authorization")
+
         _, out = ask_then_push(sb, f"authorize {sb.other_tip}\nauthorize {sb.main_tip}", "toolu_b5")
         expect("several phrases, none the branch tip, deny", out, "DENIED", "none of which")
 

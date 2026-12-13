@@ -406,6 +406,15 @@ COMMIT_CMD_RE = re.compile(
 DASH_C_RE = re.compile(r"-C(?:=|\s+)(\S+)")
 
 
+def _push_auth():
+    """The push reader, whose `authorization_lines` the commit and push guards both judge by."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import cupcake_push_authorization
+    return cupcake_push_authorization
+
+
 def _prompt_text(ev: dict) -> str:
     content = ev.get("message", {}).get("content")
     if isinstance(content, str):
@@ -424,7 +433,8 @@ def _typed_prompt_index(events: list[dict], is_prompt) -> int:
         if not is_prompt(ev) or ev.get("isMeta") or ev.get("isCompactSummary"):
             continue
         text = _prompt_text(ev)
-        if text.lstrip().startswith("<") or "<task-notification>" in text:
+        if ((text.lstrip().startswith("<") and not text.lstrip().startswith("<pasted_content"))
+                or "<task-notification>" in text):
             continue
         return i
     return -1
@@ -432,9 +442,15 @@ def _typed_prompt_index(events: list[dict], is_prompt) -> int:
 
 def spending_dirs(events: list[dict], repo: str, is_prompt) -> list[str] | None:
     """The directories this turn ran `git commit` in, when the user's latest typed prompt is exactly
-    `authorize commit`; None when it is not, or no commit has run since it."""
+    `authorize commit`, or only authorization lines one of which is `authorize commit`
+    (`cupcake_push_authorization.authorization_lines`); None when it is not, or no commit has run
+    since it."""
     i = _typed_prompt_index(events, is_prompt)
-    if i < 0 or _prompt_text(events[i]).strip().strip("`").strip().lower() != "authorize commit":
+    if i < 0:
+        return None
+    text = _prompt_text(events[i])
+    if (text.strip().strip("`").strip().lower() != "authorize commit"
+            and not _push_auth().authorizes_commit(text)):
         return None
     cwd = events[i].get("cwd") if isinstance(events[i].get("cwd"), str) else repo
     dirs: list[str] = []
@@ -780,6 +796,16 @@ def selftest() -> int:
             (turn("authorize commit", None,
                   f"The change is uncommitted in `{dirty}`."), True),
             (turn("commit it", f"git -C {dirty} commit -F /tmp/msg",
+                  f"The change is uncommitted in `{dirty}`."), True),
+            # A message of only authorization lines spends its `authorize commit` the same way.
+            (turn("authorize e5ae004d6b\nauthorize b222f03e50\n\nauthorize commit",
+                  f"git -C {dirty} commit -F /tmp/msg",
+                  "The commit hook is still running, so nothing is committed yet."), False),
+            (turn('<pasted_content id="p">\nauthorize e5ae004d6b\nauthorize commit\n'
+                  '</pasted_content id="p">', f"git -C {dirty} commit -F /tmp/msg",
+                  "The commit hook is still running, so nothing is committed yet."), False),
+            (turn("authorize e5ae004d6b\nauthorize commit\nthanks",
+                  f"git -C {dirty} commit -F /tmp/msg",
                   f"The change is uncommitted in `{dirty}`."), True),
         ]
         for evs, want in spend_cases:

@@ -46,11 +46,12 @@ at this tool call, and nothing else:
    operations and `last-prompt` entries never count. A block that is not text (a pasted image)
    still makes the message the user's last one, but no phrase can match it.
 3. The walk stops at the first genuine prompt. Each of its non-blank lines, trimmed, must be
-   `authorize <sha>` with 7 to 40 hex digits, and one of those shas must start the branch tip.
+   `authorize <sha>` with 7 to 40 hex digits or `authorize commit` (which the commit reader
+   spends), and one of those shas must start the branch tip.
    Anything else in the message denies. A message that is wholly one paste is read inside its
    `<pasted_content id="X">` ... `</pasted_content id="X">` wrapper (user, 2026-12-04, pasting
    seven phrases in one message: "It will work as soon as you fix the push guard to accept
-   messages that only contain authorization messages"). See `authorized_shas`.
+   messages that only contain authorization messages"). See `authorization_lines`.
 4. The command must be exactly `git [-C <dir>] push [-u|--set-upstream] <remote> <branch>`: no
    shell operators, no other options, no refspec syntax (`+`, `:`), one branch, not main or master.
    The branch tip is read with `git rev-parse refs/heads/<branch>` in the target repository; the
@@ -1161,27 +1162,56 @@ def call_outcome(chain: list[dict], tool_use_id: str,
     return not refused
 
 
-def authorized_shas(text: str) -> list[str] | None:
-    """The lowercase shas a message authorizes, in order, or None when it is not only phrases.
+COMMIT_PHRASE = "authorize commit"
 
-    Every non-blank line must be `authorize <sha>` on its own. A message that is one paste and
-    nothing else is judged by what was pasted: Claude Code stores it wrapped in a
-    `<pasted_content>` tag pair whose ids match.
+
+def authorization_lines(text: str) -> tuple[list[str], bool] | None:
+    """(the lowercase shas, whether a commit is authorized) a message names, or None when the
+    message is not only authorization phrases.
+
+    Every non-blank line, trimmed, must be `authorize <sha>` or `authorize commit` on its own
+    (user directive: "accept messages that only contain authorization messages"). A paste of two
+    `authorize <sha>` lines and one `authorize commit` line was refused by both readers, each of
+    which accepted only its own phrase. Any other text, anywhere, makes the whole message
+    authorize nothing. A message that is one paste and nothing else is judged by what was pasted:
+    Claude Code stores it wrapped in a `<pasted_content>` tag pair whose ids match. Each distinct
+    sha pays for one push of a tip it starts; `authorize commit` pays for one commit
+    (`cupcake_commit_authorization`: one landed commit per message), however often it repeats.
     """
     text = text.strip()
     pasted = PASTE_RE.fullmatch(text)
     if pasted:
         text = pasted.group(2)
     shas: list[str] = []
+    commit = False
     for line in text.splitlines():
-        if not line.strip():
+        line = line.strip()
+        if not line:
             continue
-        m = AUTH_RE.fullmatch(line.strip())
+        if line == COMMIT_PHRASE:
+            commit = True
+            continue
+        m = AUTH_RE.fullmatch(line)
         if m is None:
             return None
         if m.group(1).lower() not in shas:
             shas.append(m.group(1).lower())
-    return shas or None
+    if not shas and not commit:
+        return None
+    return shas, commit
+
+
+def authorized_shas(text: str) -> list[str] | None:
+    """The lowercase shas a message authorizes, in order, or None when it is not only phrases or
+    names no sha (`authorization_lines`)."""
+    found = authorization_lines(text)
+    return (found[0] or None) if found else None
+
+
+def authorizes_commit(text: str) -> bool:
+    """The message is only authorization phrases, and one of them is `authorize commit`."""
+    found = authorization_lines(text)
+    return bool(found and found[1])
 
 
 def same_authorization(rec: dict, message_uuid: str, sha: str) -> bool:
@@ -1284,8 +1314,10 @@ def decide(event: dict, started: float) -> None:
         raise Refused(f"no local branch `{branch}` in {repo}", branch)
     shas = authorized_shas(text)
     if shas is None:
-        raise Refused(suggestion_reason(chain) or "the user's last message is not an authorization",
-                      branch, tip)
+        reason = suggestion_reason(chain) or (
+            "the user's last message authorizes a commit but no push" if authorizes_commit(text)
+            else "the user's last message is not an authorization")
+        raise Refused(reason, branch, tip)
     sha = next((s for s in shas if tip.startswith(s)), None)
     if sha is None:
         which = "which is not" if len(shas) == 1 else "none of which is"
