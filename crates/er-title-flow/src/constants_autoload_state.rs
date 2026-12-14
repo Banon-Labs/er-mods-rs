@@ -198,7 +198,7 @@ pub const FD4_IO_WORKER_NOACCEPT_19_OFFSET: usize = 0x19;
 pub const FD4_IO_WORKER_QUEUE_08_OFFSET: usize = 0x8;
 pub const FD4_IO_WORKER_QUEUE_10_OFFSET: usize = 0x10;
 /// The FD4 IO thread pool singleton (abs 0x14485a178).
-pub const FD4_IO_POOL_RVA: usize = 0x485a178;
+pub const FD4_IO_POOL_RVA: usize = RuntimeGlobalRva::Fd4IoPool as usize;
 /// The 2nd discard gate (1.16.2 0x141ee1240) searches the worker-registry's intrusive list at
 /// [registry+0x28] for a node matching a key from the calling context (lock 1.16.2 0x141ee05f0);
 /// returns false (=> discard) when not found (e.g. the calling thread is not a registered
@@ -638,8 +638,8 @@ pub const SYSTEM_QUIT_SAVE_GAME_DIALOG_ID: i32 = 110000;
 /// and always sets `+0xb73` (plus `+0xb72` iff `saveSlot != -1`), gated only on the suppression
 /// global. `SaveRequest_Profile` has the same shape (gate 1.16.2 `FUN_14080d570` first, throttle vs
 /// `+0xb88` `SetSeconds(0x3c)`).
-pub const SYSTEM_QUIT_SAVE_REQUEST_PROFILE_RVA: u32 = 0x67b720;
-pub const SYSTEM_QUIT_REQUEST_SAVE_RVA: u32 = 0x67b820;
+pub const SYSTEM_QUIT_SAVE_REQUEST_PROFILE_RVA: u32 = er_save_loader::SAVE_REQUEST_PROFILE_RVA;
+pub const SYSTEM_QUIT_REQUEST_SAVE_RVA: u32 = er_save_loader::REQUEST_SAVE_RVA;
 /// The game's own retractions of the two save-request flags (2.7.2.0 `0x140679a40` /
 /// `0x140679a10`; 1.16.2 `FUN_140678740` / `FUN_140678710`): the first clears
 /// `GameMan+0xb72` and the second clears `GameMan+0xb73`. Each is a whole function of

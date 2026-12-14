@@ -77,10 +77,12 @@ pub const GET_CURRENT_MAP_ID_RVA: usize = 0x5f_02b0;
 /// -- `0x14061f420` (1.16.2 `0x14061e120`). Block-local -> physics space, handling the overworld
 /// and interior cases, and returning `false` when the block's world info is not resident.
 /// Session-free: its whole body reads `GLOBAL_FieldArea->worldInfoOwner2`.
-pub const CONVERT_BLOCK_COORDS_TO_PHYSICS_RVA: usize = 0x61_f420;
+pub const CONVERT_BLOCK_COORDS_TO_PHYSICS_RVA: usize =
+    er_game_base::rva::CONVERT_BLOCK_COORDS_TO_PHYSICS_RVA;
 /// `ChrIns::GetPhysicsPosition(ChrIns *chr, FloatVector4 *out)` -- `0x1403f0e20` (1.16.2
 /// `0x1403f0bf0`).
-pub const CHR_INS_GET_PHYSICS_POSITION_RVA: usize = 0x3f_0e20;
+pub const CHR_INS_GET_PHYSICS_POSITION_RVA: usize =
+    er_game_base::rva::CHR_INS_GET_PHYSICS_POSITION_RVA;
 
 /// Offset of `protocolState` on `CSSessionManagerImp`, from
 /// `1405f293c: cmpl $0x6,0x10(%rcx)`.

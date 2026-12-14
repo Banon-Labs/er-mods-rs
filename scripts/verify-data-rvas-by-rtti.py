@@ -72,8 +72,12 @@ def canonical(name):
 PINNED = (
     ("crates/er-armament-icons/src/gfx_equip_hook.rs", "MEMORY_FILE_VTABLE_RVA", 0x2baa020, ".?AVMemoryFile@Scaleform@@"),
     ("crates/er-game-base/src/rva.rs", "DialogVtable", 0x2b086c0, ".?AVMessageBoxDialog@CS@@"),
+    ("crates/er-game-base/src/rva.rs", "FD4_TIME_TEMPLATE_FLOAT_VTABLE_RVA", 0x29cde48, ".?AV?$FD4TimeTemplate@M@FD4@@"),
     ("crates/er-game-base/src/rva.rs", "MSGBOX_DIALOG_VTABLE_RVA", 0x2b086c0, ".?AVMessageBoxDialog@CS@@"),
+    ("crates/er-game-base/src/rva.rs", "SAVE_RETRY_DIALOG_VTABLE_RVA", 0x2aafd68, ".?AVSaveRetryDialog@CS@@"),
     ("crates/er-game-base/src/rva.rs", "SCALEFORM_MEMORY_FILE_VTABLE_RVA", 0x2baa020, ".?AVMemoryFile@Scaleform@@"),
+    ("crates/er-game-base/src/rva.rs", "SCENE_OBJ_PROXY_VTABLE_RVA", 0x2a99be0, ".?AVSceneObjProxy@CS@@"),
+    ("crates/er-game-base/src/rva.rs", "TITLE_OWNER_VTABLE_RVA", 0x2b68d40, ".?AVTitleStep@CS@@"),
     ("crates/er-game-base/src/rva.rs", "TITLE_TOP_DIALOG_VTABLE_RVA", 0x2b2b5d8, ".?AVTitleTopDialog@CS@@"),
     ("crates/er-input-harness/src/game_mem.rs", "GRID_CONTROL_VTABLE_RVA", 0x2a96528, ".?AVGridControl@CS@@"),
     ("crates/er-input-harness/src/title_scan.rs", "TITLETOP_DIALOG_VTABLE_RVA", 0x2b2b5d8, ".?AVTitleTopDialog@CS@@"),

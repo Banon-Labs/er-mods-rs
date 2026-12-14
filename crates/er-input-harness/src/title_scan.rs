@@ -29,10 +29,10 @@ use crate::log::harness_log;
 
 // --- RVAs / offsets off the game image base (0x140000000), bd title-continue-is-accept-byte-not-keystate ---
 /// Title-owner vtable RVA -- `[owner+0x00]` equals `base + this`.
-const TITLE_OWNER_VTABLE_RVA: usize = 0x2b68d40;
+const TITLE_OWNER_VTABLE_RVA: usize = er_game_base::rva::TITLE_OWNER_VTABLE_RVA;
 /// Per-instance state-dispatch table RVA -- `[owner+0x10]` equals `base + this` (the discriminator that
 /// rejects stray `.data` matches on the vtable value alone).
-const INNER_TITLE_STATE_TABLE_RVA: usize = 0x3d78610;
+const INNER_TITLE_STATE_TABLE_RVA: usize = er_game_base::rva::INNER_TITLE_STATE_TABLE_RVA;
 /// Live title state (`owner+0x48`, i32): 10 = MenuJobWait (PAB + menu), 11 = Finish, 6 = in-world.
 const TITLE_OWNER_STATE_OFFSET: usize = 0x48;
 /// State-table pointer slot within the owner (`owner+0x10`).

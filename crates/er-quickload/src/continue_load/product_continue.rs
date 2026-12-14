@@ -80,7 +80,7 @@ pub(crate) unsafe fn product_continue_action_ready(
 const MENU_ITEM_ACCEPT_IDLE_RVA: usize = 0x007af0a0;
 
 /// `CS::MenuItem`'s real accept predicate: the row is selectable. 2.7.2.0 rva.
-const MENU_ITEM_ACCEPT_NATIVE_RVA: usize = 0x007aeb40;
+pub(crate) const MENU_ITEM_ACCEPT_NATIVE_RVA: usize = 0x007aeb40;
 
 /// Is `accept_predicate` the constant-false idle predicate? Resolved, and never satisfied by zero:
 /// a refusal resolves to 0 and an uninitialised row reads 0 at `+0xf8`.

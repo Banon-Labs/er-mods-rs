@@ -14,7 +14,7 @@ include!(concat!(env!("OUT_DIR"), "/generated_prologues.rs"));
 
 /// The 2.7.2.0 rva of "a menu has the mouse", `bool(CSMenuManImp*)`. It is used on 2.7.2.0 only,
 /// after its opening bytes are compared with `MENU_HAS_MOUSE_PROLOGUE`.
-const MENU_HAS_MOUSE_RVA: usize = 0x0076_6b00;
+const MENU_HAS_MOUSE_RVA: usize = er_game_base::rva::MENU_HAS_MOUSE_RVA;
 
 // The cursor predicate.
 

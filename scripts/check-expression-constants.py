@@ -388,6 +388,16 @@ def selftest(repo: Path) -> int:
             f"ADD_DEFAULT_FILE_LOAD_PROCESS_RVA folded to {real} -- expected 0x265cc10; "
             "0x14265cc10 means a VA was recorded where the RVA belongs"
         )
+    # An enum variant whose discriminant derives from the one declaration of an address
+    # (`IoDeviceSingleton = er_game_base::rva::SL_IODEV_GLOBAL_RVA`) must fold through that path.
+    # The variant scan once read only literal discriminants, so every constant naming such a
+    # variant fell out of the population as "unknown enum variant".
+    derived = constants.fold("RuntimeGlobalRva::IoDeviceSingleton as usize")
+    if derived.value != 0x4590430:
+        failures.append(
+            f"RuntimeGlobalRva::IoDeviceSingleton folded to {derived} -- expected 0x4590430 through "
+            "er_game_base::rva::SL_IODEV_GLOBAL_RVA"
+        )
 
     # --- the gate must be green on the tree as it stands, or every mutant below proves nothing
     standing = report(repo, verbose=False)

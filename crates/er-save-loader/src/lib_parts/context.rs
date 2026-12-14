@@ -15,7 +15,7 @@ const DIRECT_SEQUENCE_PHASE_FINAL_COMBINED: u8 = 2;
 #[repr(u32)]
 enum NativeSaveMenuRva {
     MenuOtherLoadStatePtr = 0x0010f060,
-    SaveLoadPumpDefault = 0x0067a810,
+    SaveLoadPumpDefault = er_game_base::rva::SL_SAVE_LANE_WRAPPER_RVA as u32,
     SaveRequestProfile = 0x0067b720,
     RequestSave = 0x0067b820,
     SetSaveSlot = 0x0067bb10,

@@ -213,7 +213,8 @@ pub(crate) const MENUJOB_QUEUE_COUNT_178_OFFSET: usize = 0x178;
 pub(crate) const TITLE_OWNER_MENUJOB_SLOT_130_OFFSET: usize = 0x130;
 /// LoadGame `MenuJobWithContext<LoadJobContext>` vtable (2.7.2.0 VA `0x142acc350`, at the
 /// `0x140000000` image base). Logged after install, never used as a gate.
-pub(crate) const MENUJOB_LOADGAME_VTABLE_VA: usize = 0x142acc350;
+pub(crate) const MENUJOB_LOADGAME_VTABLE_VA: usize =
+    0x1_4000_0000 + ProfileLoadMenuRva::MenuJobLoadContextVtable as usize;
 /// Idle title `CS::MenuJobSequence::IfElseJob` vtable (2.7.2.0 VA `0x142aa7ac8`) that occupies
 /// `owner+0x130` before install. Logged only.
 pub(crate) const MENUJOB_IFELSE_VTABLE_VA: usize = 0x142aa7ac8;

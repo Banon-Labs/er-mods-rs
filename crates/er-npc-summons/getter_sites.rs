@@ -1,7 +1,8 @@
 // The two typed param getters this DLL serves row copies through, declared exactly once.
 //
-// `include!`d by `build.rs` (assembles each window against the 2.7.2.0 image) and
-// `src/mimic_hooks.rs` (compares them on the running build).
+// `include!`d by `build.rs` (assembles each window against the 2.7.2.0 image),
+// `src/mimic_hooks.rs` (compares them on the running build) and `src/addr.rs` (derives
+// `GET_BUDDY_PARAM` from `GET_BUDDY_PARAM_RVA`).
 //
 // Both getters are the same template instantiated for two tables: `(out, id)`, a binary search of
 // the table `GetParamResCap` returns, then `out = {id @+0, row* @+8}` with a null row on a miss.
@@ -13,10 +14,10 @@
 #[allow(dead_code)]
 const GAME_IMAGE_BASE: u64 = 0x1_4000_0000;
 
-/// `GetBuddyParam(out, id)`, 2.7.2.0 rva. The DLL detours it through `addr::GET_BUDDY_PARAM`
-/// (the same rva) and checks these windows at that address; this copy is what `build.rs` pins.
+/// `GetBuddyParam(out, id)`, 2.7.2.0 rva. The DLL detours it through `addr::GET_BUDDY_PARAM`,
+/// which derives from this, and checks these windows at that address; `build.rs` pins them here.
 #[allow(dead_code)]
-const GET_BUDDY_PARAM_RVA: usize = 0xd2_9700;
+pub(crate) const GET_BUDDY_PARAM_RVA: usize = 0xd2_9700;
 
 /// `GetCharaInitParam(out, id)`, 2.7.2.0 rva. It is not on the detour allowlist, so it is hooked
 /// through the runtime-derived entry point after these windows match.

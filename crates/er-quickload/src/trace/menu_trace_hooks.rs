@@ -313,7 +313,7 @@ pub(crate) fn install_continue_trace_hooks() {
     // constants/stats_panel_text.rs). Labelled "save_write_to_slot" here and in er-reload-trace.
     const SAVE_WRITE_TO_SLOT_RVA: u32 = 0x0067ca50;
     const SAVE_DISPATCH_COMBINED_RVA: u32 = er_game_base::rva::SAVE_DISPATCH_COMBINED_RVA as u32;
-    const SAVE_DISPATCH_ENTRY0B_RVA: u32 = 0x0067cf10;
+    const SAVE_DISPATCH_ENTRY0B_RVA: u32 = er_game_base::rva::SAVE_DISPATCH_ENTRY0B_RVA as u32;
     const SAVE_LOAD_STATE_INIT_RVA: u32 = er_save_loader::SAVE_LOAD_STATE_INIT_RVA;
 
     append_continue_trace(format_args!(

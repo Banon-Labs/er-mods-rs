@@ -62,8 +62,16 @@ const VALIDATOR_PIN: &[u8] = &[0x48, 0x89, 0x4c, 0x24, 0x08, 0x53, 0x48, 0x83, 0
 /// address lets iced compute each site's displacement instead of transcribing it.
 ///
 /// Read out of `eldenring-deobf-1.17.2.bin`: both retraction sites (`0x140679a10`, `0x140679a40`)
-/// load `[rip+disp]` that resolves to `0x143d709a8`.
-const GAME_MAN_SINGLETON_VA: u64 = 0x143d709a8;
+/// load `[rip+disp]` that resolves to `0x143d709a8`. Declared once for this build script and
+/// er-save-suppress'.
+#[allow(dead_code)]
+mod build_vas {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../er-game-base/build_vas.rs"
+    ));
+}
+use build_vas::GAME_MAN_SINGLETON_VA;
 /// `GameMan+0xb72` / `+0xb73`, the two save-request flags the retractions clear.
 const GAME_MAN_SAVE_REQUEST_B72_OFFSET: i64 = 0xb72;
 const GAME_MAN_SAVE_REQUEST_B73_OFFSET: i64 = 0xb73;

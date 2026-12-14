@@ -343,7 +343,7 @@ pub fn keep_input_active(base: usize) -> bool {
 /// `TitleTopDialog::update` accept-gate advances the parked press-any-button title when this byte is 1
 /// (bd title-global-accept-byte-144589bdc-zeroinput-advance). This is the decoded accept flag, not an
 /// OS input event -- the harness sets it to blow through press any button and open the title menu.
-const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = 0x4590c7c;
+const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = er_game_base::rva::TITLE_GLOBAL_ACCEPT_BYTE_RVA;
 
 /// Set the title global accept byte = 1 to advance the parked press any button title into its menu.
 /// Fault-safe; game-thread only. Returns true once written. A no-op effect once past the title.

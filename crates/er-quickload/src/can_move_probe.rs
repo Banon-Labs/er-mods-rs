@@ -129,7 +129,7 @@ unsafe extern "system" fn pad_poll_hook(this: usize, a: usize, b: usize, c: usiz
 
 /// FD4PadManager singleton RVA (GLOBAL_FD4PadManager, 2.7.2.0 0x144864d50 == DLUID+0x8). Its
 /// `padDevices` is a `DLFixedVector<FD4PadDevice*,4>`: inline entries at +0x18, count at +0x40.
-const FD4_PAD_MANAGER_RVA: u32 = 0x4864d50;
+const FD4_PAD_MANAGER_RVA: u32 = er_game_base::rva::FD4_PAD_MANAGER_RVA as u32;
 const PAD_MGR_DEVICES_OFFSET: usize = 0x18;
 const PAD_MGR_DEVICE_COUNT_OFFSET: usize = 0x40;
 

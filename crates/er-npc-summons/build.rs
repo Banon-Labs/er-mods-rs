@@ -56,8 +56,15 @@ const CHARA_INIT_PARAM_TABLE: i32 = 0x17;
 const OUT_ROW: i32 = GETTER_OUT_ROW_SLOT as i32;
 
 /// "A menu has the mouse", `bool(CSMenuManImp*)`, 2.7.2.0 `0x140766b00`
-/// (`addr::MENU_HAS_MOUSE_RVA`).
-const MENU_HAS_MOUSE_VA: u64 = 0x140766b00;
+/// (`addr::MENU_HAS_MOUSE_RVA`), declared once for this build script and er-overlay-input's.
+#[allow(dead_code)]
+mod build_vas {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../er-game-base/build_vas.rs"
+    ));
+}
+use build_vas::MENU_HAS_MOUSE_VA;
 
 /// `CS::PlayerIns::CopyAnother(PlayerIns* to, PlayerIns* from)`, 2.7.2.0 `0x140654ac0`
 /// (`copy_another_site.rs`; 1.16.2 `0x1406537c0`).

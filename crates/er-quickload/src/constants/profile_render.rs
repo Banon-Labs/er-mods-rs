@@ -63,7 +63,7 @@ pub(crate) const SYSTEM_QUIT_PROFILE_LOAD_CONFIRMED_RVA: u32 = 0x9a63e0;
 /// `CS::MenuJobWithContext<LoadJobContext,...>::Run` (2.7.2.0 `0x1408281f0`). This is the load
 /// job queued behind the native confirmation dialog; run in-world it crashes at
 /// CSGaitemImp::Deserialize (1.16.2 `0x14067141a`).
-pub(crate) const SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA: u32 = 0x8281f0;
+pub(crate) const SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA: u32 = ProfileLoadMenuRva::LoadJobRun as u32;
 #[cfg(feature = "quit-rows")]
 /// One-shot latch: set when we have invoked the native ProfileSelect close during a return-title
 /// transition, so the per-tick handler closes it exactly once. Reset with the ProfileSelect state.

@@ -35,7 +35,7 @@ use er_game_base::rva::MSGBOX_DIALOG_VTABLE_RVA;
 /// constants/autoload_state.rs `SAVE_RETRY_DIALOG_VTABLE_RVA`; referenced by the
 /// SaveRetry wrapper `0x1407b0be0`, which is also a caller of
 /// the base builder.
-const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = 0x2aafd68;
+const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = er_game_base::rva::SAVE_RETRY_DIALOG_VTABLE_RVA;
 
 // --- MessageBoxDialog instance fields (version-stable struct offsets; dump ==
 // live). ---

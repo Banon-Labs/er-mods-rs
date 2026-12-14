@@ -44,7 +44,7 @@ pub const TITLE_OWNER_STATE_COMMITTED_OFFSET: usize =
 pub const TITLE_OWNER_INSTANCE_TABLE_OFFSET: usize =
     core::mem::offset_of!(TitleOwnerLayout, instance_table);
 
-pub const INNER_TITLE_STATE_TABLE_RVA: usize = 0x3d78610;
+pub const INNER_TITLE_STATE_TABLE_RVA: usize = er_game_base::rva::INNER_TITLE_STATE_TABLE_RVA;
 
 pub const TITLE_OWNER_SCAN_ALIGNMENT: usize = core::mem::align_of::<usize>();
 
@@ -431,7 +431,7 @@ pub use er_game_base::rva::{MSGBOX_DIALOG_VTABLE_RVA, MsgBoxRva};
 /// prompt the offline title flow builds (save-data/profile read error in a degraded/offline env). The
 /// auto-accept must recognize it by this vtable, not the base MessageBoxDialog vtable
 /// (`MsgBoxRva::DialogVtable`), or it bails before dismissing.
-pub const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = 0x2aafd68;
+pub const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = er_game_base::rva::SAVE_RETRY_DIALOG_VTABLE_RVA;
 
 pub const IN_WORLD_REACHED_YES: usize = 1;
 
@@ -1308,7 +1308,7 @@ pub const LIVE_DIALOG_FACTORY_RVA: usize = TitleDialogRva::LiveDialogFactory as 
 /// rbx` with rbx the MenuWindow (1.16.2 0x14074a735). CS::SceneObjProxy vtable 0x142a99be0 (1.16.2
 /// 0x142a94a70): require *(proxy) == base+this before reading the +0x20 back-ref; log *(proxy)
 /// regardless.
-pub const SCENE_OBJ_PROXY_VTABLE_RVA: usize = 0x2a99be0;
+pub const SCENE_OBJ_PROXY_VTABLE_RVA: usize = er_game_base::rva::SCENE_OBJ_PROXY_VTABLE_RVA;
 
 /// Generic CS::SceneObjProxy context/back-ref slot. The named-child constructor 0x14074bac0 (1.16.2
 /// 0x14074a7c0)
@@ -1576,7 +1576,7 @@ pub const TITLE_PROCEED_GATE_SET_VALUE: u8 = true as u8;
 /// unlike a direct registrar self-fire which opened a competing dialog and reverted. Setting this
 /// flag zero-input is the ToS-style "satisfy the accept side-effect" advance (not a synthesized
 /// DInput/keystate/XInput event).
-pub const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = 0x4590c7c;
+pub const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = er_game_base::rva::TITLE_GLOBAL_ACCEPT_BYTE_RVA;
 
 /// The title press-accept handler (1.16.2 0x1409b1260, quoted from 1.16.2) does
 /// `mov rax,[0x143d5dea8]; if rax: movb [rax],1; jmp registrar 0x1409b24e0` -- it writes the
@@ -1827,13 +1827,13 @@ pub const OWN_LOAD_STREAM_LOG_INTERVAL: u64 = 30;
 
 #[repr(usize)]
 pub enum TitleSessionRva {
-    TitleOwnerVtable = 0x02b68d40,
+    TitleOwnerVtable = er_game_base::rva::TITLE_OWNER_VTABLE_RVA,
     SaveSafeBeginLogoSession = 0x458ff38,
     SessionA = 0x3d6f830,
     SessionB = 0x3d6ec60,
     /// `g_GxDrawContext`, the GXSR render draw-context singleton -- Not a session and
     /// not null at the title. See `GX_DRAW_CONTEXT_SINGLETON_RVA` for the evidence.
-    GxDrawContextSingleton = 0x47f6400,
+    GxDrawContextSingleton = er_game_base::rva::GX_DRAW_CONTEXT_GLOBAL_RVA,
 }
 
 /// Partial SimpleTitleStep owner layout used by the zero-input title/menu driver.
@@ -1939,7 +1939,7 @@ pub enum OwnStepperPhase {
 
 #[repr(usize)]
 pub enum ProfileLoadMenuRva {
-    ProfileSlotActivate = 0x262260,
+    ProfileSlotActivate = er_game_base::rva::PROFILE_MARK_SLOT_USED_RVA,
     /// `CS::ProfileLoadDialog`'s slot-activation entry: the function a row press on a
     /// `05_010_ProfileSelect` list reaches, which in vanilla ends in the "Start with selected
     /// profile" confirm. Detoured by `er-quickload`, `er-quit-rows` and `er-quit-menu-core`, which
@@ -2076,10 +2076,10 @@ pub enum TitleDialogRva {
     LiveDialogFactory = 0x81fe00,
     Cleanup = 0x9a9ee0,
     OpenMenu = 0x9b3be0,
-    Vtable = 0x2b2b5d8,
+    Vtable = er_game_base::rva::TITLE_TOP_DIALOG_VTABLE_RVA,
     /// 10-slot `CS::CSMenuProfModelRend*` table -- profile portrait renderers, not screens.
     /// See `PROFILE_MODEL_REND_TABLE_RVA` for the evidence.
-    ProfileModelRendTable = 0x3d74960,
+    ProfileModelRendTable = er_game_base::rva::PROFILE_MODEL_REND_TABLE_RVA,
 }
 
 #[repr(C)]
@@ -2130,7 +2130,7 @@ pub enum RuntimeGlobalRva {
     /// opens with `*param_1 = SaveLoad2::SLSystemImpl::vftable`, and all 11 xrefs sit in the
     /// SaveLoad2 region (1.16.2 `0x14240a...`, alongside requestLoad).
     SaveLoad2SlSystemImpl = 0x485a0b8,
-    IoDeviceSingleton = 0x4590430,
+    IoDeviceSingleton = er_game_base::rva::SL_IODEV_GLOBAL_RVA,
     DluidInputManager = 0x4864d48,
 }
 
