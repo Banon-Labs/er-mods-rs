@@ -505,7 +505,10 @@ def _build_scripts():
 # `include!`d file and derives each `va` as `BASE + (ENTRY + OFFSET) as u64`. The two forms below
 # read that without loosening anything: an unresolvable name still yields None, which still lands
 # the spec in `prologue_spec_gaps()` as a hard failure.
-_INCLUDE = re.compile(r'include!\(concat!\(env!\("CARGO_MANIFEST_DIR"\),\s*"/([^"]+)"\)\)')
+# rustfmt breaks a long include! over lines, so every gap between the tokens may hold whitespace.
+_INCLUDE = re.compile(
+    r'include!\(\s*concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"/([^"]+)"\s*,?\s*\)\s*\)'
+)
 _CONST_LITERAL = re.compile(r"const\s+([A-Z0-9_]+):\s*(?:u64|usize)\s*=\s*(0x[0-9a-fA-F_]+|\d+)\s*;")
 _CONST_EXPR = re.compile(r"const\s+([A-Z0-9_]+):\s*u64\s*=\s*([^;]+);")
 _TERM = re.compile(r"^(?:0x[0-9a-fA-F_]+|\d+|[A-Z][A-Z0-9_]*)$")
