@@ -28,11 +28,10 @@ scripts/cupcake_stop_signal.py and scripts/cupcake_turn_scan.py):
   and paths the closer names), the event's cwd, or this checkout. A branch whose tip has moved past
   the offered sha is not found this way.
 
-Both widenings come from the incident session: `cleanup/r3-boards-shared-meminfo` (72f6ca47) was
-committed by a `run_in_background` Bash call, whose tool_result held only the output file's path,
-and `fix/disowning-third-party-code` (d03232d6, ~/.config/cupcake) was committed before anything in
-the transcript; no commit of it appears there at all. Earlier closers of the session had offered
-`authorize` for both.
+Both widenings come from the incident session: one branch was committed by a `run_in_background`
+Bash call, whose tool_result held only the output file's path, and another, in a second repository,
+was committed before anything in the transcript, so no commit of it appears there at all. Earlier
+closers of the session had offered `authorize` for both.
 
 Where each commit was made: the directories `cupcake_authorize_sha_tip.command_repo_dirs` finds in
 its command (`git -C <dir>`, `--git-dir`, `cd <dir> && git ...`), then the event's cwd, then this
