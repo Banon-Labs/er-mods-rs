@@ -30,6 +30,8 @@ pub(super) unsafe extern "system" fn save_redirect_shgetfolderpathw_hook(
         if first_load_done {
             SAVE_REDIRECT_SHGFP_FIRST_LOAD_DONE_BLOCKS.fetch_add(1, Ordering::SeqCst);
         } else if let Some(root) = SAVE_REDIRECT_DIR_W.get() {
+            // The tree must exist before the game is told it is %APPDATA%.
+            ensure_direct_stage_case_dirs();
             if let Some(n) = shgetfolderpath_staged_appdata_len(
                 csidl,
                 first_load_done,
@@ -114,6 +116,9 @@ pub(super) unsafe extern "system" fn save_ntcreatefile_diag_hook(
             )
         };
     }
+    // The outermost entry may stage (see `OutermostDetourBody`); an ntdll-only open of the stage
+    // tree is staged before the original runs.
+    let _outermost = OutermostDetourBody::enter();
     let mut save_diag: Option<(String, bool, bool)> = None;
     if !object_attributes.is_null() {
         let objname = unsafe { *(object_attributes.add(0x10) as *const usize) } as *const u8;
