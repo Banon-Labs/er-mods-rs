@@ -1952,9 +1952,21 @@ mod tests {
         }
     }
 
+    /// The top-up table is one process-wide map, and the tests that clear and fill it run in
+    /// parallel: without this, one test's `clear_top_up_targets` lands between another's record
+    /// and its lookup.
+    static TOP_UP_TABLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn top_up_table() -> std::sync::MutexGuard<'static, ()> {
+        TOP_UP_TABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A top-up id past the registry's dense index still resolves.
     #[test]
     fn an_id_past_the_registrys_range_is_still_resolvable_after_a_top_up_records_it() {
+        let _table = top_up_table();
         clear_top_up_targets();
         let id = er_invasion_warp_core::map_surface::INVASION_ENTITY_ID_BASE + 4_000;
         assert_eq!(top_up_target_for_entity_id(id), None);
@@ -1969,6 +1981,7 @@ mod tests {
     /// Re-claiming an id must RETARGET it, not leave two answers where the first one wins.
     #[test]
     fn recording_the_same_id_twice_replaces_the_destination() {
+        let _table = top_up_table();
         clear_top_up_targets();
         let id = er_invasion_warp_core::map_surface::INVASION_ENTITY_ID_BASE + 4_001;
         record_top_up_target(id, target(0x2800_0000, 1));
@@ -1983,6 +1996,7 @@ mod tests {
     /// A re-established dormant span inherits no stale destination.
     #[test]
     fn clearing_forgets_every_claim_so_a_rebuilt_span_cannot_inherit_a_stale_destination() {
+        let _table = top_up_table();
         clear_top_up_targets();
         let id = er_invasion_warp_core::map_surface::INVASION_ENTITY_ID_BASE + 4_002;
         record_top_up_target(id, target(0x2800_0000, 3));

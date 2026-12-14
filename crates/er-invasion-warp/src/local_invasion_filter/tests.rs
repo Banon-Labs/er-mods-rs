@@ -931,7 +931,9 @@ fn the_recurring_build_fingerprint_never_reads_a_function_this_module_hooks() {
         .1;
     let identity = &identity[..identity.len().min(2_000)];
     assert!(
-        identity.contains("PE_TIME_DATE_STAMP") && identity.contains("PE_SIZE_OF_IMAGE"),
+        identity.contains("er_game_base::pe::header_fields(")
+            && identity.contains(".timestamp")
+            && identity.contains(".size_of_image"),
         "the identity must come from PE-header fields, which no hook rewrites"
     );
     assert!(
