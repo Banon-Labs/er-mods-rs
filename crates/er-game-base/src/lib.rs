@@ -60,6 +60,9 @@ pub mod stack;
 /// Tier A: bounded, wineserver-friendly polling for a game singleton. The unbounded
 /// `loop { yield_now() }` every shell used instead deadlocked a whole boot -- see the module.
 pub mod wait;
+/// Tier A: the one Wine/Proton detector (`ntdll!wine_get_version`), cached per image. Four
+/// shells carried their own copy of the same probe; see the module docs.
+pub mod wine;
 
 /// Tier B typed-binding re-export facade. Only compiled when `game-types` is
 /// enabled (product + er-telemetry-core); the zero-dep mini-DLLs never pull this in.
