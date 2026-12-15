@@ -1,0 +1,4 @@
+{"type": "user", "origin": {"kind": "human"}, "promptSource": "typed", "message": {"role": "user", "content": "I thought we can't use VAs, we have to use RVAs because not everyone has a base of 0x1_4000_0000?"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_r1", "name": "Edit", "input": {"file_path": "/home/banon/projects/er-mods-rs/crates/er-game-base/src/lib.rs", "old_string": "a", "new_string": "b"}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_r1", "content": "The file has been updated successfully."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "The constant is module base + RVA now."}]}}

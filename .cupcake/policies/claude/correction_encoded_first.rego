@@ -21,9 +21,14 @@
 #     before any action that encodes the correction for future agents, or when the turn ended with
 #     no such action at all and its closing message gives no reason enforcement is impossible.
 #     Encoding is an Edit/Write to .cupcake/**, AGENTS.md, scripts/cupcake_*.py,
-#     scripts/test-cupcake-*.py or scripts/test-*-signal.py, or an agent launch whose brief names
-#     one of those paths (a bare "guard" or "policy" with no path does not count). Reads do not
-#     count either way. Once this guard has halted
+#     scripts/test-cupcake-*.py, scripts/test-*-signal.py, scripts/hooks/pre-commit, or a check
+#     script that pre-commit hook runs (named in the hook's code on disk, or by this turn's edit of
+#     it), or an agent launch whose brief names one of those paths or the hook (a bare "guard" or
+#     "policy" with no path does not count). The pre-commit forms are there for a correction about
+#     what code may contain; user words: "I expect that if I correct you, and its a correction for
+#     future, that we prevent its future commits through some pre-commit". The guard does not tell
+#     such a correction from one about how the agent works, so it accepts every form for both and
+#     its reason names which form fits which. Reads do not count either way. Once this guard has halted
 #     a turn and the turn has encoded the correction, it may end: the order cannot be undone.
 #     The classifier, the split and the replay of the measured turns are in
 #     scripts/cupcake_correction_first.py (--selftest) and scripts/test-correction-first-signal.py,
@@ -53,7 +58,7 @@ reason := concat("", [
 	object.get(fact, "correction", ""),
 	"'). ",
 	what_happened,
-	" User directive 2026-11-11: \"My largest concern is that every time I correct you, you fix the issue instead of fix it for future agents first\". Encode it for future agents first: a guard plus tests under .cupcake/ (or an AGENTS.md entry where a guard is impossible), made directly or by an agent whose brief names those paths. If neither a guard nor an entry can carry it, say why in one sentence of the closing message ('this cannot be enforced because ...').",
+	" User directive 2026-11-11: \"My largest concern is that every time I correct you, you fix the issue instead of fix it for future agents first\". Encode it for future agents first, made directly or by an agent whose brief names the path. A correction about what code may contain (an absolute address where the repo writes module base + RVA, a hard-coded string) goes in a check the git pre-commit hook runs: a scripts/check-*.py with a --selftest, called from scripts/hooks/pre-commit, because the user expects \"that we prevent its future commits through some pre-commit\" and a .cupcake guard never sees what a commit contains. A correction about how you work goes in a guard plus tests under .cupcake/, or an AGENTS.md entry where a guard is impossible. If none of these can carry it, say why in one sentence of the closing message ('this cannot be enforced because ...').",
 ])
 
 what_happened := msg if {
@@ -71,7 +76,7 @@ what_happened := msg if {
 		object.get(fact, "first_instance", ""),
 		") and encoded nothing for future agents.",
 	])
-} else := "The turn ended without encoding it: no edit under .cupcake/ or to AGENTS.md, and no agent launched to make one."
+} else := "The turn ended without encoding it: no edit under .cupcake/, to AGENTS.md, to scripts/hooks/pre-commit or to a check script that hook runs, and no agent launched to make one."
 
 # --- signal parsing ------------------------------------------------------------------------------
 # CORRECTIONFACTS|correction=..|verdict=..|first_instance=..|encoded_later=..

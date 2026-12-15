@@ -403,6 +403,23 @@ guard `.cupcake/policies/claude/correction_encoded_first.rego` (signal
 `scripts/test-correction-first-signal.py` (which also scores the classifier on the corpus
 `.cupcake/tests/corpus/correction_prompts.jsonl`) and `scripts/test-cupcake-stop-guards.py`.
 
+A correction about what code may contain is encoded where commits are judged: a check the git
+pre-commit hook runs (user: "I expect that if I correct you, and its a correction for future, that
+we prevent its future commits through some pre-commit"). The user had pointed at a runtime constant
+written as an absolute address at image base 0x1_4000_0000, where the repo writes module base +
+RVA, and the agent fixed that one constant while nothing would stop the next commit from carrying
+another. A `.cupcake` guard judges the agent's tool calls and never sees what a commit contains, and
+an AGENTS.md entry binds nothing. So the encoding is a `scripts/check-*.py` with a `--selftest`,
+called from `scripts/hooks/pre-commit` (`core.hooksPath` is `scripts/hooks`), written before the
+instance is fixed. The Stop guard counts an edit of `scripts/hooks/pre-commit`, an edit of a check
+script whose name the hook's code holds (on disk, or from the turn's own edit of the hook, so a
+check written first and wired in later counts from where it was written), and an agent launch whose
+brief names `scripts/hooks/pre-commit`. A check script the hook does not run counts as the instance.
+The guard does not tell a code-content correction from a behavior one: on the corpus, three of 55
+corrections are about code content, and the best term list found flags those three and one more, so
+it accepts every form for every correction and its halt text and the UserPromptSubmit line say which
+form fits which.
+
 Every single write to a policy file leaves the policy set compiling. Cupcake compiles every policy
 before it runs any, so one that does not compile refuses every tool call in every session on that
 checkout, the edit that would repair it included, and only the user can undo that. Write a whole
