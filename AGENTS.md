@@ -883,6 +883,23 @@ no longer governs commits.
    prefix of no local branch tip, names the nearest branch, and allows when git cannot run. Tested
    by `.cupcake/tests/authorize_sha_not_a_tip_test.rego` and the `authorize_sha_*.jsonl` fixtures in
    `scripts/test-cupcake-stop-guards.py`.
+
+   **A closer that hands over `authorize <sha>` hands over every pending branch.** A session once
+   committed 11 branches across this repository and ~/.config/cupcake, pushed none, and its closer
+   gave one `authorize` line, for the newest; the user had to ask "only one authorize push?". A
+   reply of several `authorize` lines pays for one push each, so every branch the session committed
+   that is still unpushed gets its line in the same message, or is named there with the reason it
+   is held back. The Stop guard `.cupcake/policies/claude/authorize_all_pending.rego`
+   (ER-EFFECTS-AUTHORIZE-ALL-PENDING) over `.cupcake/signals/last_assistant_authorize_all_pending.sh`
+   (`scripts/cupcake_authorize_all_pending.py --selftest`; `--replay <transcript> --at <text>`
+   judges a past closer) collects the session's branches from its `git commit` results (a
+   backgrounded commit's output file included) and from the `authorize <sha>` lines earlier
+   closers offered, resolved to the branch whose tip each is in any repository the session ran git
+   in. It treats a branch as pending when its local tip exists, is not on origin/main and differs from
+   origin/<branch>, halts a closer that neither covers nor names one, and lists each with
+   `authorize <full tip>` from git. It allows when git or the transcript cannot be read. Tested by
+   `.cupcake/tests/authorize_all_pending_test.rego` and the `authorize_all_pending*.jsonl` fixtures
+   in `scripts/test-cupcake-stop-guards.py`.
 5. **Clean up** - Clear stashes
 6. **Verify** - Uncommitted changes named by path, any authorized commit made, and the unpushed
    branches named
