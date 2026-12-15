@@ -2002,7 +2002,7 @@ pub const HOOK_ORIGINAL_UNSET: usize = 0;
 /// image base.
 #[repr(usize)]
 pub enum RuntimeGlobalRva {
-    NowLoadingSingleton = 0x3d67f48,
+    NowLoadingSingleton = er_game_base::rva::NOW_LOADING_SINGLETON_RVA,
     FakeLoadingScreenSingleton = 0x3d7b8f8,
     CsGraphicsSingleton = 0x3d78cd8,
     RendManSingleton = 0x3d82150,
@@ -2013,7 +2013,7 @@ pub enum RuntimeGlobalRva {
     /// SaveLoad2 region (1.16.2 `0x14240a...`, alongside requestLoad).
     SaveLoad2SlSystemImpl = 0x485a0b8,
     IoDeviceSingleton = 0x4590430,
-    DluidInputManager = 0x4864d48,
+    DluidInputManager = er_game_base::rva::DLUID_SINGLETON_RVA,
 }
 
 // ----- from crates/er-quickload/src/constants/render_handoff.rs -----

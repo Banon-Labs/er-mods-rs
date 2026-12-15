@@ -611,7 +611,7 @@ pub fn standalone_tick() {
     // The play-time offset is read off 2.7.2.0's own getter: `GetPlayTime` (`0x1402565a0`) is
     // `mov rax,[GameDataMan]; ...; mov eax,[rax+0xa0]`, byte-identical to the 1.16.2 body apart
     // from the rip displacement.
-    const CS_FLIPPER_SINGLETON_RVA: usize = 0x4590b78;
+    const CS_FLIPPER_SINGLETON_RVA: usize = er_game_base::rva::CS_FLIPPER_SINGLETON_RVA;
     const GAME_DATA_MAN_PLAY_TIME_A0_OFFSET: usize = 0xa0;
     let flipper = read_singleton(CS_FLIPPER_SINGLETON_RVA, "CS_FLIPPER_SINGLETON_RVA");
     // `-2.0` = the CSFlipperImp global could not be resolved for this build; `-1.0` = it resolved
