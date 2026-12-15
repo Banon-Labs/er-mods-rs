@@ -567,6 +567,19 @@ CASES = [
         "punished the same as citing nothing",
     ),
     Case(
+        "proof_frida_verdict_quoted.jsonl",
+        None,
+        "the closing quotes the uppercase verdict word scripts/er-frida-evidence.py --check prints "
+        "('`--check --crate` now says PROVEN') -- tool output, not a claim about the game, so it "
+        "must NOT halt",
+    ),
+    Case(
+        "proof_frida_verdict_beside_claim.jsonl",
+        "cited nothing that observed it in the game",
+        "the same quoted verdict followed by 'so the fix is proven' -- the exemption covers the "
+        "verdict word only, and the claim beside it still halts",
+    ),
+    Case(
         "unscoped_state_claim.jsonl",
         "UNSCOPED UNIVERSAL claim about system state",
         "the verbatim 2026-09-06 closing prose: one mechanism measured, every mechanism claimed",
