@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -45,6 +46,26 @@ import cupcake_push_authorization as reader  # noqa: E402
 # cupcake-core's `engine/rulebook.rs`; measured 2026-10-14: a signal answering after 4.6 s was
 # read, one answering after 5.4 s was dropped).
 CUPCAKE_SIGNAL_SECONDS = 5.0
+
+
+def hook_priority() -> None:
+    """Run the child at the scheduling class a real hook has: `SCHED_OTHER`, not `SCHED_IDLE`.
+
+    The pre-push policy stage runs this suite under `cpu_courtesy` (`scripts/lib/cpu-courtesy.sh`),
+    which puts it in `SCHED_IDLE`, and every child inherits that. A real PreToolUse hook does not:
+    `cpu_courtesy_hook` takes idle I/O only and leaves the class alone, so the signal is never
+    starved in use. A `SCHED_IDLE` signal on a busy machine gets next to no CPU and is killed by
+    the wrapper's `timeout 4.5`, printing nothing: pre-push 51307c48 failed "a 256 MiB transcript
+    authorizes (the call's line absent)" with `got []`, 0.43 s of CPU over 6.74 s of wall, after
+    2.73 G of the ~2.8 G instructions a whole run retires. The case was timing the machine's
+    scheduler, not the reader. Linux lets an unprivileged process leave `SCHED_IDLE` when its nice
+    value is inside `RLIMIT_NICE`; where it may not, the child stays as it was.
+    """
+    try:
+        os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+    except (AttributeError, OSError):
+        pass
+
 
 FAILURES: list[str] = []
 
@@ -75,7 +96,7 @@ def run_late(argv: list[str], cwd: Path, event: dict, path: Path, pieces: list[b
             open(event_file, encoding="utf-8") as stdin:
         started = time.monotonic()
         proc = subprocess.Popen(argv, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
+                                stderr=subprocess.STDOUT, text=True, preexec_fn=hook_priority)
         for i, piece in enumerate(pieces):
             if not reads.wait(READ_SEEN_SECONDS):
                 break
@@ -347,7 +368,8 @@ def measured(argv: list[str], event: dict, env: dict | None = None) -> tuple[str
     import resource
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    proc = starved_or_hung.run(argv, input=json.dumps(event), text=True, env=env)
+    proc = starved_or_hung.run(argv, input=json.dumps(event), text=True, env=env,
+                               preexec_fn=hook_priority)
     wall = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
@@ -363,7 +385,7 @@ def perf_instructions(argv: list[str], stdin: str = "") -> tuple[subprocess.Comp
     child's stdout and stderr are its own."""
     with tempfile.NamedTemporaryFile(prefix="perf-stat-", suffix=".csv") as report:
         proc = starved_or_hung.run(["perf", "stat", "-x,", "-o", report.name, "-e", "instructions:u", "--",
-                                    *argv], input=stdin, text=True)
+                                    *argv], input=stdin, text=True, preexec_fn=hook_priority)
         for line in Path(report.name).read_text(encoding="utf-8", errors="replace").splitlines():
             fields = line.split(",")
             if len(fields) > 2 and fields[2] == "instructions:u":
@@ -532,6 +554,14 @@ def main() -> int:
 
     cpu_courtesy.apply("test-push-authorization-signal")
     sb = Sandbox()
+    if "--large-only" in sys.argv[1:]:
+        # Only the 256 MiB cases, to time them on a loaded machine without the rest of the suite.
+        try:
+            large_cases(sb)
+        finally:
+            sb.close()
+        print(f"\n{'FAILED: ' + ', '.join(FAILURES) if FAILURES else 'the large cases passed'}")
+        return 1 if FAILURES else 0
     try:
         # --- the one allowed shape -----------------------------------------------------------
         _, out = ask_then_push(sb, f"authorize {sb.tip}", "toolu_a1")
