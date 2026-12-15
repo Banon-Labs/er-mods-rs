@@ -26,10 +26,6 @@
 
 use crate::invasion_warp::InvasionWarpTarget;
 
-/// The image base every VA in the RE notes is expressed against. The image is flat and its base
-/// is `0x140000000`, so `RVA = VA - this`.
-pub const RE_IMAGE_BASE: usize = 0x1_4000_0000;
-
 /// `CS::GameMan::SetDisableMapEnterAnim(bool)` -- `0x14067bb50` (1.16.2 `0x14067a850`).
 pub const SET_DISABLE_MAP_ENTER_ANIM_RVA: usize = 0x67_bb50;
 /// `CS::GameMan::SetMoveMapStepBlockId(BlockId *out, BlockId *in)` -- `0x14067bed0` (1.16.2
@@ -809,6 +805,11 @@ pub fn classify_arrival(
 mod tests {
     use super::*;
     use crate::invasion_warp::{AUTHORED_YAW_EXTREME, BlockKey};
+
+    /// The image base every VA in the RE notes is expressed against. The image is flat and its
+    /// base is `0x140000000`, so `RVA = VA - this`. Test-only: the running game is reached as its
+    /// module base plus the RVA, never at this base (`scripts/check-no-fixed-base-va.py`).
+    const RE_IMAGE_BASE: usize = 0x1_4000_0000;
 
     #[test]
     fn the_rvas_are_the_byte_checked_vas_minus_the_image_base() {

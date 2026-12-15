@@ -109,6 +109,8 @@ partial	image-1172	check-native-continue-static.py	the crate-constant half (18 c
 blocked	image-1172	check-menu-constructor-static.py	one line: 'skipped: ... is absent'. No byte window is checked	addresses
 portable	-	check-no-rva-zero.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-no-rva-zero.py	source/AST/text analysis only	addresses
+portable	-	check-no-fixed-base-va.py --selftest	synthetic crate in a temp dir only; source/text analysis	addresses
+portable	-	check-no-fixed-base-va.py	source/text analysis only; reads the repo's *.rs (no game image: the image ranges are constants)	addresses
 portable	-	policy_fact_gate.py --selftest	frozen inputs and a temp dir only; source/text analysis	policy
 portable	-	check-env-gate-comments.py --selftest	frozen literals plus the tracked crates/er-quickload source and .auto policy; source/text analysis	policy
 portable	-	check-env-gate-comments.py	source/AST/text analysis only	policy

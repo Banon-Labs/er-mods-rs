@@ -50,14 +50,6 @@
       "reason": "type_descriptor_rva is read by class_name out of the live object's RTTI complete-object locator, which locator() accepts only when the locator's own self-rva matches; RTTI rvas describe the running image on every build."
     },
     {
-      "file": "crates/er-invasion-warp/src/map_seams.rs",
-      "fn": "verified_va",
-      "expr": "RE_IMAGE_BASE + self.rva",
-      "sinks": ["RETURN"],
-      "count": 1,
-      "reason": "RE_IMAGE_BASE is the flat image base 0x140000000 the RE notes are written against, not the running module's base, and verified_va's one non-test caller (map_seams.rs, the call-refusal log line) prints it. The address that is called is verify_seam's base + seam.rva, which passes behind its resolve_detour_address let-else."
-    },
-    {
       "file": "crates/er-positional-voice/src/game.rs",
       "fn": "at",
       "expr": "self.base + rva",
