@@ -66,14 +66,6 @@
       "reason": "Game::at serves Game::f and the readers; lib.rs builds Game::new(base) only after game::check_sites(base) passed, and check_sites refuses any build but 2.7.2.0 before comparing a byte."
     },
     {
-      "file": "crates/er-quickload/src/constants/gaitem_restore.rs",
-      "fn": "<item>",
-      "expr": "0x1_4000_0000 + ProfileLoadMenuRva::MenuJobLoadContextVtable",
-      "sinks": ["UNSEEN"],
-      "count": 1,
-      "reason": "MENUJOB_LOADGAME_VTABLE_VA is the flat-image VA (base 0x140000000) of the LoadGame MenuJob vtable, derived from er-title-flow's one declaration of the rva. Its only readers are three append_autoload_debug lines in own_load/loaders/load_drive.rs that print it as the expected vtable beside the vtable read from the live job; it is never read, written or called through."
-    },
-    {
       "file": "crates/er-reload-trace/src/lib.rs",
       "fn": "install_one",
       "expr": "base + spec.rva",

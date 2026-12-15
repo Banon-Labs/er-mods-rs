@@ -211,13 +211,13 @@ pub(crate) const MENUJOB_QUEUE_COUNT_178_OFFSET: usize = 0x178;
 /// `ExecuteMenuJob((MenuJob**)&owner->field85_0x130, &time)`. Installing the LoadGame job here makes
 /// the per-frame title step drive it (self-build -> deser -> world stream). Owner-relative byte offset.
 pub(crate) const TITLE_OWNER_MENUJOB_SLOT_130_OFFSET: usize = 0x130;
-/// LoadGame `MenuJobWithContext<LoadJobContext>` vtable (2.7.2.0 VA `0x142acc350`, at the
-/// `0x140000000` image base). Logged after install, never used as a gate.
-pub(crate) const MENUJOB_LOADGAME_VTABLE_VA: usize =
-    0x1_4000_0000 + ProfileLoadMenuRva::MenuJobLoadContextVtable as usize;
-/// Idle title `CS::MenuJobSequence::IfElseJob` vtable (2.7.2.0 VA `0x142aa7ac8`) that occupies
-/// `owner+0x130` before install. Logged only.
-pub(crate) const MENUJOB_IFELSE_VTABLE_VA: usize = 0x142aa7ac8;
+/// LoadGame `MenuJobWithContext<LoadJobContext>` vtable. Logged after install, as the module base
+/// plus this RVA, never used as a gate.
+pub(crate) const MENUJOB_LOADGAME_VTABLE_RVA: usize =
+    ProfileLoadMenuRva::MenuJobLoadContextVtable as usize;
+/// Idle title `CS::MenuJobSequence::IfElseJob` vtable that occupies `owner+0x130` before install.
+/// Logged only, as the module base plus this RVA.
+pub(crate) const MENUJOB_IFELSE_VTABLE_RVA: usize = 0x2aa7ac8;
 /// MenuJob `+0x68` built-flag byte (0 before first Run tick, 1 after self-build) and `+0x70` inner
 /// FixOrderJobSequence ptr (0 -> built). Dumped before/after install.
 pub(crate) const MENUJOB_BUILT_FLAG_68_OFFSET: usize = 0x68;
