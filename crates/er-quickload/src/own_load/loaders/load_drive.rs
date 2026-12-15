@@ -507,11 +507,7 @@ unsafe fn own_load_install_job_fire(
     let (b_job, b_vt, b_seq, b_built, b_idx) = own_load_install_job_slot_snapshot(slot_addr);
     append_autoload_debug(format_args!(
         "own-load-install-job: BEFORE slot=owner+0x130=0x{slot_addr:x} job=0x{b_job:x} vt=0x{b_vt:x} (expect IfElseJob 0x{:x}) +0x68_built={b_built} +0x70_seq=0x{b_seq:x} +0x10_idx=0x{b_idx:x} -- BUILD 0x{:x}(out,ctx=0,slot={want_slot},owner_ctx=0) presses=0",
-        er_game_base::mem::game_data_addr(
-            base,
-            MENUJOB_IFELSE_VTABLE_RVA,
-            "MENUJOB_IFELSE_VTABLE_RVA"
-        ),
+        er_game_base::mem::game_data_addr(base, IFELSE_VT_RVA, "IFELSE_VT_RVA"),
         er_game_base::mem::game_data_addr(base, LOADGAME_JOB_BUILD_RVA, "LOADGAME_JOB_BUILD_RVA"),
     ));
     // (a) Build into a local DLRefCountPtr (the factory writes the job ptr into *out, refcount 1).
@@ -547,11 +543,7 @@ unsafe fn own_load_install_job_fire(
     let built_vt = unsafe { safe_read_usize(built_job) }.unwrap_or(null);
     append_autoload_debug(format_args!(
         "own-load-install-job: BUILD OK job=0x{built_job:x} vt=0x{built_vt:x} (expect LoadGame 0x{:x}) -- INSTALL via assign 0x{:x}(slot=0x{slot_addr:x}, src=&job)",
-        er_game_base::mem::game_data_addr(
-            base,
-            MENUJOB_LOADGAME_VTABLE_RVA,
-            "MENUJOB_LOADGAME_VTABLE_RVA"
-        ),
+        er_game_base::mem::game_data_addr(base, LOADGAME_VT_RVA, "LOADGAME_VT_RVA"),
         er_game_base::mem::game_data_addr(base, MENUJOB_ASSIGN_RVA, "MENUJOB_ASSIGN_RVA"),
     ));
     // (b) Append via PushBackJob, not a slot overwrite. owner+0x130 is a CS::MenuJobQueue (active
@@ -598,18 +590,9 @@ unsafe fn own_load_install_job_fire(
     );
     append_autoload_debug(format_args!(
         "own-load-install-job: *** APPENDED -- AFTER queue=owner+0x130=0x{slot_addr:x} active_job=0x{a_job:x} vt=0x{a_vt:x} (active stays IfElseJob 0x{:x}, NOT torn) active+0x68={a_built} +0x70=0x{a_seq:x} +0x10_idx=0x{a_idx:x} | queue_count {queue_count_before}->{queue_count_after} (expect +1) | our_job=0x{built_job:x} (LoadGame 0x{:x}) ingame=0x{ingame_cached:x} -- STEP_MenuJobWait pops+ticks queued job -> self-build -> deser -> world stream (NO SetState5/NO save write) presses=0 (#{n}) -> DONE ***",
-        er_game_base::mem::game_data_addr(
-            base,
-            MENUJOB_IFELSE_VTABLE_RVA,
-            "MENUJOB_IFELSE_VTABLE_RVA"
-        ),
-        er_game_base::mem::game_data_addr(
-            base,
-            MENUJOB_LOADGAME_VTABLE_RVA,
-            "MENUJOB_LOADGAME_VTABLE_RVA"
-        ),
+        er_game_base::mem::game_data_addr(base, IFELSE_VT_RVA, "IFELSE_VT_RVA"),
+        er_game_base::mem::game_data_addr(base, LOADGAME_VT_RVA, "LOADGAME_VT_RVA"),
     ));
-    let _ = (b_seq, b_idx, b_built, b_vt, b_job);
 }
 
 /// Path B: build the LoadGame job with dialog-derived ctx and store it for the recurring per-frame
@@ -745,11 +728,7 @@ unsafe fn own_load_pump_fire(
     );
     append_autoload_debug(format_args!(
         "own-load-pump: *** BUILT job=0x{built_job:x} vt=0x{built_vt:x} (expect LoadGame 0x{:x}) +0x68_built={built_flag} -- ARMED private per-frame pump (NO owner+0x130 install, NO queue, NO dialog) ingame=0x{ingame_cached:x} -- recurring task will tick Run each frame -> self-build -> deser -> m28 stream -> SetState5 transition on Success presses=0 (#{n}) ***",
-        er_game_base::mem::game_data_addr(
-            base,
-            MENUJOB_LOADGAME_VTABLE_RVA,
-            "MENUJOB_LOADGAME_VTABLE_RVA"
-        ),
+        er_game_base::mem::game_data_addr(base, LOADGAME_VT_RVA, "LOADGAME_VT_RVA"),
     ));
 }
 

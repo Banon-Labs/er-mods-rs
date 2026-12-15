@@ -1970,7 +1970,7 @@ pub enum ProfileLoadMenuRva {
     /// `TD+0x10` mangled name
     /// `.?AV?$MenuJobWithContext@VLoadJobContext@?A0x7c8d539b@@V<lambda_...>@@@CS@@`.
     /// Slots: `vt[0]=0x140744d90`, `vt[1]=0x140826100`, `vt[2]=0x140826d50` (== `LoadJobRun`).
-    /// `er-quickload` declares it as `MENUJOB_LOADGAME_VTABLE_RVA`.
+    /// `er-quickload` declares it as `LOADGAME_VT_RVA`.
     MenuJobLoadContextVtable = 0x2acc350,
     ProfileLoadDialogVtable = 0x2b27b68,
     /// `CS::ProfileLoadDialog::SelectSaveSlot(this, int slot) -> bool` -- the game's own
