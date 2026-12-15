@@ -154,6 +154,21 @@ HELP_READ = call("Bash", {"command": "kitty @ get-text --help 2>&1 | grep -A4 --
                  "--extent\n  Default: screen")
 KITTY_CLOSE = call("Bash", {"command": "kitty @ close-window --match id:382"})
 
+# Session 1c016547, message 3056c1e7: a correction about what code may contain. The user's words on
+# how such a correction is encoded: "I expect that if I correct you, and its a correction for future,
+# that we prevent its future commits through some pre-commit".
+RVA_CORRECTION = "I thought we can't use VAs, we have to use RVAs because not everyone has a base of 0x1_4000_0000?"
+RUST_EDIT = call("Edit", {"file_path": f"{REPO_ROOT}/crates/er-game-base/src/lib.rs", "old_string": "a",
+                          "new_string": "b"})
+NEW_CHECK = call("Write", {"file_path": f"{REPO_ROOT}/scripts/check-no-image-base.py", "content": "..."})
+HOOK_WIRES_CHECK = call("Edit", {"file_path": f"{REPO_ROOT}/scripts/hooks/pre-commit", "old_string": "a",
+                                 "new_string": 'run "no-image-base" python3 scripts/check-no-image-base.py'})
+HOOK_COMMENT_ONLY = call("Edit", {"file_path": f"{REPO_ROOT}/scripts/hooks/pre-commit", "old_string": "a",
+                                  "new_string": "# later: scripts/check-no-image-base.py"})
+# scripts/check-no-timeouts.py is run by the hook as committed; the signal reads the hook on disk.
+WIRED_CHECK_EDIT = call("Edit", {"file_path": f"{REPO_ROOT}/scripts/check-no-timeouts.py", "old_string": "a",
+                                 "new_string": "b"})
+
 HALT = "halt"
 ALLOW = "allow"
 
@@ -228,6 +243,22 @@ CASES = [
     ("a subagent's hand-back does not end the user's correction turn",
      [typed(CORRECTION_1), handback(HANDBACK_PROMPT), *TASK_STOP, say("Closed.")], HALT,
      "verdict=instance_first|first_instance=TaskStop b9x"),
+    ("session 1c016547: the RVA correction answered by fixing the one constant only",
+     [typed(RVA_CORRECTION), *RUST_EDIT, say("The constant is module base + RVA now.")], HALT,
+     "verdict=instance_first|first_instance=Edit /"),
+    ("a new check script wired into pre-commit, then the instance",
+     [typed(RVA_CORRECTION), *NEW_CHECK, *HOOK_WIRES_CHECK, *RUST_EDIT, say("Checked, then fixed.")], ALLOW, None),
+    ("a check script pre-commit already runs, edited first, then the instance",
+     [typed(RVA_CORRECTION), *WIRED_CHECK_EDIT, *RUST_EDIT, say("Checked, then fixed.")], ALLOW, None),
+    ("a new check script that the hook does not run is the instance",
+     [typed(RVA_CORRECTION), *NEW_CHECK, *RUST_EDIT, say("Fixed.")], HALT,
+     "verdict=instance_first|first_instance=Write /"),
+    ("a hook comment naming the check does not wire it",
+     [typed(RVA_CORRECTION), *NEW_CHECK, *HOOK_COMMENT_ONLY, *RUST_EDIT, say("Fixed.")], HALT,
+     "verdict=instance_first|first_instance=Write"),
+    ("the instance before the hook edit",
+     [typed(RVA_CORRECTION), *RUST_EDIT, *HOOK_WIRES_CHECK, say("Fixed, then checked.")], HALT,
+     "encoded_later=1"),
 ]
 
 
@@ -260,6 +291,8 @@ PROMPT_CASES = [
     ("a task notification under the system-notification preamble", _cf.SYSTEM_NOTIFICATION_PROMPT, ""),
     ("the user's words after a hand-back", _cf.HANDBACK_PROMPT + "\n\nYou forgot the flag again.",
      "CORRECTION|You forgot the flag again"),
+    ("session 1c016547: the RVA convention put against an absolute address", RVA_CORRECTION,
+     "CORRECTION|I thought we can't use VAs"),
 ]
 
 
@@ -322,6 +355,16 @@ def run_prompt_signal(prompt: str) -> str:
 # user never typed. All three are other: that hand-back with its report cut to three lines, a coordinator
 # message as a subagent receives it, and a task notification under the system-notification
 # preamble the harness puts above it. The corpus now holds 53 corrections, 58 others and 13 borderline lines.
+#
+# Two `tuned` corrections were added from session 1c016547, where the agent wrote a runtime constant as
+# an absolute address at image base 0x1_4000_0000 instead of module base + RVA: the user's "I thought
+# we can't use VAs, we have to use RVAs because not everyone has a base of 0x1_4000_0000?" (message
+# 3056c1e7), which no arm read before, and the user's words on how such a correction is encoded, "I
+# expect that if I correct you, and its a correction for future, that we prevent its future commits
+# through some pre-commit" (`source` synthetic: quoted from the brief, not found in a transcript).
+# Replayed over the 602 distinct typed prompts of the transcripts on disk then, the two new arms
+# changed one verdict, the RVA prompt's. The corpus now holds 55 corrections, 58 others and 13
+# borderline lines.
 #
 # The gate: no `other` prompt may be flagged, and at least 90% of `correction` prompts must be.
 CORPUS = REPO_ROOT / ".cupcake" / "tests" / "corpus" / "correction_prompts.jsonl"

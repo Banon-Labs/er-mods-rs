@@ -526,6 +526,19 @@ CASES = [
         "'run r10' is a task, not a correction, so an instance edit with no guard change must NOT halt",
     ),
     Case(
+        "correction_rva_instance_only.jsonl",
+        "called from scripts/hooks/pre-commit",
+        "session 1c016547: 'I thought we can't use VAs, we have to use RVAs ...' answered by fixing the "
+        "one constant and nothing that refuses the next commit carrying one; the halt names the "
+        "pre-commit form",
+    ),
+    Case(
+        "correction_precommit_check_first.jsonl",
+        None,
+        "the same correction answered by a new check script wired into scripts/hooks/pre-commit "
+        "before the constant is fixed -- must NOT halt",
+    ),
+    Case(
         "correction_peer_handback.jsonl",
         None,
         "session 1c016547: a subagent's hand-back (isMeta, origin.kind peer) lands in a 'run r10' turn "
@@ -1756,6 +1769,14 @@ UPS_CASES = [
         "that its first change encodes the correction for future agents",
         prompt="My largest concern is that every time I correct you, you fix the issue instead of fix "
                "it for future agents first",
+    ),
+    ContextCase(
+        "clean.jsonl",
+        "called from scripts/hooks/pre-commit",
+        "session 1c016547: a correction about what code may contain is told that its encoding is a "
+        "check the git pre-commit hook runs",
+        prompt="I thought we can't use VAs, we have to use RVAs because not everyone has a base of "
+               "0x1_4000_0000?",
     ),
     ContextCase(
         "clean.jsonl",
