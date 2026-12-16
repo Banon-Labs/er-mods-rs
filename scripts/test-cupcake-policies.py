@@ -918,6 +918,9 @@ def run_worktree_branches_signal_checks() -> None:
     build_other_repo_fixture()
     env = {k: v for k, v in os.environ.items()
            if k != "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE" and not k.startswith("GIT_")}
+    # The signal's 2.5 s reader timeout falls back to this checkout's listing alone, which a loaded
+    # pre-push hit once and reported as a missing block; these checks test the reader, not its speed.
+    env["CUPCAKE_WORKTREE_BRANCHES_TIMEOUT"] = "20"
 
     def signal(command: str, extra: dict[str, str] | None = None) -> str:
         result = starved_or_hung.run(

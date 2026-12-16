@@ -38,7 +38,9 @@ esac
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)" || repo_root=""
 reader="$repo_root/scripts/cupcake_worktree_branches.py"
 if [ -n "$repo_root" ] && [ -f "$reader" ]; then
-    if out="$(printf '%s' "$event" | timeout 2.5 python3 "$reader" 2>/dev/null)"; then
+    # `CUPCAKE_WORKTREE_BRANCHES_TIMEOUT` (seconds, default 2.5) is raised by the regression tests:
+    # under a loaded pre-push the reader outran 2.5 s and the fallback listing failed the test.
+    if out="$(printf '%s' "$event" | timeout "${CUPCAKE_WORKTREE_BRANCHES_TIMEOUT:-2.5}" python3 "$reader" 2>/dev/null)"; then
         printf '%s' "$out"
         exit 0
     fi
