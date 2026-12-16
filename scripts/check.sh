@@ -1690,6 +1690,9 @@ python3 "$repo_root/scripts/test-authorize-run-stamp-signal.py"
 # An `authorize <sha>` handed to the user that is no local branch tip: the classifier, the git
 # reader against a throwaway repo with a linked worktree, and the signal through its wrapper.
 python3 "$repo_root/scripts/cupcake_authorize_sha_tip.py" --selftest
+# `authorize <sha>` lines that leave out another unpushed branch the session committed: the
+# transcript reader, the judgement, the git reader against throwaway repositories, and the signal.
+python3 "$repo_root/scripts/cupcake_authorize_all_pending.py" --selftest
 python3 "$repo_root/scripts/test-live-er-run-signal.py"
 opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$repo_root/.cupcake/tests/no_ask_without_receiver_test.rego"
 opa test --timeout 60s "$repo_root/.cupcake/policies/claude/ready_ask_needs_link.rego" "$repo_root/.cupcake/tests/ready_ask_needs_link_test.rego"
@@ -1745,6 +1748,7 @@ opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_untailed_agent.re
 opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_inline_user_command.rego" "$repo_root/.cupcake/tests/no_inline_user_command_test.rego"
 opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_authorize_without_run_stamp.rego" "$repo_root/.cupcake/tests/no_authorize_without_run_stamp_test.rego"
 opa test --timeout 60s "$repo_root/.cupcake/policies/claude/authorize_sha_not_a_tip.rego" "$repo_root/.cupcake/tests/authorize_sha_not_a_tip_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/authorize_all_pending.rego" "$repo_root/.cupcake/tests/authorize_all_pending_test.rego"
 python3 "$repo_root/scripts/test-deferred-offer-signal.py"
 opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement_reminder.rego" "$repo_root/.cupcake/tests/no_authority_agreement_test.rego" "$repo_root/.cupcake/tests/no_authority_agreement_reminder_test.rego" "$repo_root/.cupcake/policies/claude/idle_hold.rego" "$repo_root/.cupcake/policies/claude/idle_hold_reminder.rego" "$repo_root/.cupcake/tests/idle_hold_test.rego" "$repo_root/.cupcake/tests/idle_hold_reminder_test.rego" "$repo_root/.cupcake/policies/claude/native_ownership_vocab_reminder.rego" "$repo_root/.cupcake/tests/native_ownership_vocab_reminder_test.rego" "$repo_root/.cupcake/policies/claude/block_manual_pgrep.rego" "$repo_root/.cupcake/tests/block_manual_pgrep_test.rego" "$repo_root/.cupcake/policies/claude/bash_elden_ring_launch_guard.rego" "$repo_root/.cupcake/tests/bash_elden_ring_launch_guard_test.rego" "$repo_root/.cupcake/policies/claude/block_askuserquestion_reminder.rego" "$repo_root/.cupcake/tests/block_askuserquestion_reminder_test.rego" "$repo_root/.cupcake/policies/claude/no_stall_on_friction.rego" "$repo_root/.cupcake/tests/no_stall_on_friction_test.rego" "$repo_root/.cupcake/policies/claude/no_unexecuted_promise.rego" "$repo_root/.cupcake/tests/no_unexecuted_promise_test.rego" "$repo_root/.cupcake/policies/claude/wall_of_text.rego" "$repo_root/.cupcake/tests/wall_of_text_test.rego"
 opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_mergeable_without_green_ci.rego" "$repo_root/.cupcake/tests/no_mergeable_without_green_ci_test.rego"

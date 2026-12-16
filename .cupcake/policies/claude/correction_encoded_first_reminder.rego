@@ -11,7 +11,9 @@
 #     future agents first". When the prompt being submitted reads as a correction
 #     (scripts/cupcake_correction_first.correction, via the user_prompt_correction signal), inject
 #     one line telling the turn that its first change must encode the correction for future agents,
-#     before any action on the instance. The Stop guard halts the turn that does not.
+#     before any action on the instance: a check the git pre-commit hook runs for a correction about
+#     what code may contain, a .cupcake guard (or an AGENTS.md entry) for one about how the agent
+#     works. The Stop guard halts the turn that does not.
 #   routing:
 #     required_events: ["UserPromptSubmit"]
 #     required_signals: ["user_prompt_correction"]
@@ -25,7 +27,7 @@ add_context contains context if {
 	context := concat("", [
 		"CORRECTION FIRST: this message reads as a correction ('",
 		sentence,
-		"'). The turn's first change must encode it for future agents -- executable enforcement (a guard plus tests under .cupcake/), or an AGENTS.md entry where a guard is impossible, done directly or by a launched agent whose brief names those paths -- before any action on the instance. Reads may come first.",
+		"'). The turn's first change must encode it for future agents, before any action on the instance, done directly or by a launched agent whose brief names the path. If it is about what code may contain (an absolute address where the repo writes module base + RVA, a hard-coded string), that is a check the git pre-commit hook runs: a scripts/check-*.py with a --selftest, called from scripts/hooks/pre-commit, so the next commit that repeats it is refused. If it is about how you work, a guard plus tests under .cupcake/, or an AGENTS.md entry where a guard is impossible. Reads may come first.",
 	])
 }
 

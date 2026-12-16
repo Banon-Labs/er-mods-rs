@@ -403,6 +403,23 @@ guard `.cupcake/policies/claude/correction_encoded_first.rego` (signal
 `scripts/test-correction-first-signal.py` (which also scores the classifier on the corpus
 `.cupcake/tests/corpus/correction_prompts.jsonl`) and `scripts/test-cupcake-stop-guards.py`.
 
+A correction about what code may contain is encoded where commits are judged: a check the git
+pre-commit hook runs (user: "I expect that if I correct you, and its a correction for future, that
+we prevent its future commits through some pre-commit"). The user had pointed at a runtime constant
+written as an absolute address at image base 0x1_4000_0000, where the repo writes module base +
+RVA, and the agent fixed that one constant while nothing would stop the next commit from carrying
+another. A `.cupcake` guard judges the agent's tool calls and never sees what a commit contains, and
+an AGENTS.md entry binds nothing. So the encoding is a `scripts/check-*.py` with a `--selftest`,
+called from `scripts/hooks/pre-commit` (`core.hooksPath` is `scripts/hooks`), written before the
+instance is fixed. The Stop guard counts an edit of `scripts/hooks/pre-commit`, an edit of a check
+script whose name the hook's code holds (on disk, or from the turn's own edit of the hook, so a
+check written first and wired in later counts from where it was written), and an agent launch whose
+brief names `scripts/hooks/pre-commit`. A check script the hook does not run counts as the instance.
+The guard does not tell a code-content correction from a behavior one: on the corpus, three of 55
+corrections are about code content, and the best term list found flags those three and one more, so
+it accepts every form for every correction and its halt text and the UserPromptSubmit line say which
+form fits which.
+
 Every single write to a policy file leaves the policy set compiling. Cupcake compiles every policy
 before it runs any, so one that does not compile refuses every tool call in every session on that
 checkout, the edit that would repair it included, and only the user can undo that. Write a whole
@@ -698,6 +715,19 @@ beside the repo. So:
   `gh pr merge <N> --merge && python3 scripts/after-merge-cleanup.py <N>`. The cleanup removes every
   worktree holding the PR's head branch under the ledger's refusals (all but the 24 h idle window) and
   prints what it kept and why.
+- Waiting for PRs to become mergeable goes through
+  `python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo <owner>/<name>]`, run with
+  `run_in_background` (`--selftest` fakes gh). It merges each PR with `gh pr merge <N> --merge`
+  once it is open, not a draft, mergeable and its checks are green, runs `after-merge-cleanup.py
+  <N>`, and exits non-zero naming the PR the moment one conflicts with its base, a check goes red
+  or a merge is refused, so the task notification fires. A hand-written loop once printed "merge
+  refused, retrying" for hours on a PR in conflict with main and never woke the agent. The
+  PreToolUse guard `.cupcake/policies/claude/no_gh_pr_merge_loop.rego`
+  (ER-EFFECTS-NO-GH-PR-MERGE-LOOP) refuses a Bash command that runs `gh pr merge` inside a
+  `while`, `until` or `for` loop (its condition included) and names the script; a single merge,
+  or one chained with its cleanup, stays allowed. Tested by
+  `.cupcake/tests/no_gh_pr_merge_loop_test.rego` and the merge-loop cases in
+  `scripts/test-cupcake-policies.py`.
 - A `review` worktree is finished, pushed or deleted by whoever made it; nothing removes one for
   them.
 
@@ -883,6 +913,23 @@ no longer governs commits.
    prefix of no local branch tip, names the nearest branch, and allows when git cannot run. Tested
    by `.cupcake/tests/authorize_sha_not_a_tip_test.rego` and the `authorize_sha_*.jsonl` fixtures in
    `scripts/test-cupcake-stop-guards.py`.
+
+   **A closer that hands over `authorize <sha>` hands over every pending branch.** A session once
+   committed 11 branches across this repository and ~/.config/cupcake, pushed none, and its closer
+   gave one `authorize` line, for the newest; the user had to ask "only one authorize push?". A
+   reply of several `authorize` lines pays for one push each, so every branch the session committed
+   that is still unpushed gets its line in the same message, or is named there with the reason it
+   is held back. The Stop guard `.cupcake/policies/claude/authorize_all_pending.rego`
+   (ER-EFFECTS-AUTHORIZE-ALL-PENDING) over `.cupcake/signals/last_assistant_authorize_all_pending.sh`
+   (`scripts/cupcake_authorize_all_pending.py --selftest`; `--replay <transcript> --at <text>`
+   judges a past closer) collects the session's branches from its `git commit` results (a
+   backgrounded commit's output file included) and from the `authorize <sha>` lines earlier
+   closers offered, resolved to the branch whose tip each is in any repository the session ran git
+   in. It treats a branch as pending when its local tip exists, is not on origin/main and differs from
+   origin/<branch>, halts a closer that neither covers nor names one, and lists each with
+   `authorize <full tip>` from git. It allows when git or the transcript cannot be read. Tested by
+   `.cupcake/tests/authorize_all_pending_test.rego` and the `authorize_all_pending*.jsonl` fixtures
+   in `scripts/test-cupcake-stop-guards.py`.
 5. **Clean up** - Clear stashes
 6. **Verify** - Uncommitted changes named by path, any authorized commit made, and the unpushed
    branches named

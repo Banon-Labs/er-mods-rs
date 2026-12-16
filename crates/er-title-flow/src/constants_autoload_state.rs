@@ -206,9 +206,6 @@ pub const FD4_IO_POOL_RVA: usize = RuntimeGlobalRva::Fd4IoPool as usize;
 pub const IO_WORKER_REGISTRY_LIST_28_OFFSET: usize = 0x28;
 #[allow(dead_code)] // Retained RE offset: decoded struct layout, no live reader today.
 pub const INPUTMGR_PENDING_13C_OFFSET: usize = 0x13c;
-/// Render-thread liveness probe logging cadence (in render frames).
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const RENDER_PROBE_INTERVAL: usize = 120;
 /// Splash-skip static patch (ports chozandrias76/er-skip-splash-screens to 1.16.1):
 /// inside `STEP_BeginLogo`, the branch `cmp [rdi+0xb8],0; je ...` plays the logo when the byte is
 /// 0; flipping je(0x74)->jg(0x7f) falls through to the SetState(state 3) advance instead, skipping
@@ -239,13 +236,6 @@ pub fn splash_skip_je_address() -> Option<usize> {
 pub const SPLASH_SKIP_EXPECTED_JE: u8 = 0x74;
 pub const SPLASH_SKIP_REPLACEMENT_JG: u8 = 0x7f;
 pub const SPLASH_PATCH_LEN: usize = 1;
-/// `0x1407b2020` (1.16.2 `FUN_1407b0cf0`) -- vtable slot 14 of every MessageBoxDialog-family vtable. Whole body is
-/// `return 1 < *(i32*)(this+0x25e8)`, i.e. "this box has MORE THAN ONE button" (a Yes/No
-/// confirm rather than a single-OK notice). It is not a finished/decided poll: `+0x25e8` is
-/// the button count the ctor writes at construction (see `MSGBOX_BUTTON_COUNT_25E8_OFFSET`), so
-/// polling it resolves a freshly built two-button confirm on its first frame.
-#[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
-pub const MSGBOX_MULTI_CHOICE_GETTER_RVA: u32 = MsgBoxRva::MultiChoiceGetter as u32;
 /// `CS::MessageBoxDialog::Update` (`0x140929380`; 1.16.2 `FUN_140927d30`), vtable slot 2.
 /// Structural IDENTITY: all five MessageBoxDialog-family vtables in the 1.16.2
 /// `eldenring-deobf.bin` carry this exact function in slot 2 -- base `CS::MessageBoxDialog`
@@ -273,13 +263,6 @@ pub const MSGBOX_DEFAULT_CURSOR_25E0_OFFSET: usize =
 /// 1. Never a state machine.
 pub const MSGBOX_BUTTON_COUNT_25E8_OFFSET: usize =
     core::mem::offset_of!(MsgBoxDialogLayout, button_count);
-/// First button index -- what the deprecated startup auto-accept pokes into the default-cursor
-/// field so `OnDecide` dispatches button 0 instead of taking the cancel arm.
-pub const MSGBOX_FIRST_BUTTON_INDEX: i32 = false as i32;
-/// The button count that makes `MSGBOX_MULTI_CHOICE_GETTER_RVA` (`1 < count`) return true.
-/// The deprecated auto-accept writes this over the real count so the title flow's modal poll
-/// treats the box as resolved, deliberately corrupting a real field.
-pub const MSGBOX_BUTTON_COUNT_MULTI_CHOICE: i32 = 2;
 /// `dialog+0x1e8` -- the dialog's own `MenuJobResult` (state i32, subcode i32 at +0x1ec).
 /// This is where a pressed button's answer lands. RE (1.16.2, 2026-07-28):
 ///   * `add_yes` (`FUN_1407b1c70`) attaches `MenuJobResult::SetResult(Success=2, 0)` to its
@@ -325,14 +308,6 @@ pub use er_telemetry_core::counters::MENU_JOB_EMIT_RESULT_INSTALLED;
 /// commit on the first frame (no fade-in animation = no visible flash) instead of ~20 frames.
 pub const MSGBOX_FADE_CURRENT_1278_OFFSET: usize = 0x1278;
 pub const MSGBOX_FADE_TARGET_2300_OFFSET: usize = 0x2300;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const MSGBOX_FINISHED_TRUE: u8 = true as u8;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const MSGBOX_FINISHED_FALSE: u8 = false as u8;
-pub const AUTO_ACCEPT_LOG_INTERVAL: usize = 30;
-/// Original finished-poll getter trampoline (0 until the hook installs).
-#[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
-pub static MSGBOX_FINISHED_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub use er_telemetry_core::counters::AUTO_ACCEPT_INSTALLED;
 pub const AUTO_ACCEPT_NOT_INSTALLED: usize = 0;
 pub const AUTO_ACCEPT_INSTALLED_YES: usize = 1;
@@ -341,8 +316,6 @@ pub const AUTO_ACCEPT_INSTALLED_YES: usize = 1;
 pub use er_telemetry_core::counters::IN_WORLD_REACHED;
 pub use er_telemetry_core::counters::LOADGAME_BUILDER_LAST_NATIVE_SLOT;
 pub use er_telemetry_core::counters::LOADGAME_BUILDER_SLOT_OVERRIDES;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const IN_WORLD_NOT_REACHED: usize = 0;
 /// FPS bail for own-menu reloads whose handoff signals never fire: when load2 stalls at the finalize
 /// (frozen), it builds no new loadscreen table and its play_time never advances, so neither
 /// `loading_handoff` nor `world_handoff` becomes true and the per-frame GPU readback runs forever
@@ -529,8 +502,6 @@ pub static SERVER_STATUS_LAST_STATE: AtomicUsize = AtomicUsize::new(TITLE_OWNER_
 pub static SERVER_STATUS_LAST_TEXT_ID: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub static START_SERVER_STATUS_HOOK: Once = Once::new();
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const AUTO_ACCEPT_VT_LOG_MAX: usize = 24;
 /// CS::SceneObjProxy ctor 0x14074ba00 (1.16.2 0x14074a700) -- the fn the title dialog-build path
 /// runs to wrap the live host MenuWindow in a transient SceneObjProxy. Disasm-verified (1.16.2)
 /// prologue: `mov %rdx,%rbx`
@@ -600,10 +571,6 @@ pub fn system_quit_row_return_rvas() -> Option<(usize, usize)> {
 pub fn system_quit_row_return_rvas() -> Option<(usize, usize)> {
     None
 }
-/// Existing native line-help text reused as the visible label/help for the cloned quick-load row.
-/// `GR_LineHelp[406000] == "Select profile to load"` in the local FMG dump.
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const SYSTEM_QUIT_LOAD_LINEHELP_ID: u32 = 406000;
 /// `GetGR_LineHelp(MenuString*, int)` (2.7.2.0 `0x140761a90`; 1.16.2 deobf `0x140760790`, 1.16.1
 /// dump `0x140760880`).
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
@@ -876,9 +843,6 @@ pub const PROPERTY_NEW_BUTTON_CONTROLLER_ACTIVATE_RVA: u32 = 0x976040;
 /// callback. It filters focus/update events from real click/confirm events; controller-level routing
 /// must call this first or merely focusing a custom row opens its action.
 pub const PROPERTY_NEW_BUTTON_CONTROLLER_SHOULD_INVOKE_RVA: u32 = 0x976150;
-/// Non-canonical marker copied into only the cloned quick-load action payload; the invoke hook eats it.
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const SYSTEM_QUIT_NOOP_ACTION_SENTINEL: usize = 0x4552_5351_4e4f_4f50;
 /// `PropertyEditDialog.properties.items`: 0x1260 + BasicViewItemList.items(+8).
 pub const PROPERTY_EDIT_DIALOG_PROPERTIES_1268_OFFSET: usize = 0x1268;
 /// `PropertyEditDialog.properties.items.count`: 0x1260 + BasicViewItemList.items(+8) +
@@ -949,11 +913,8 @@ pub use er_telemetry_core::counters::SYSTEM_QUIT_SAVE_GAME_CONFIRM_INSTALLED;
 pub use er_telemetry_core::counters::SYSTEM_QUIT_SAVE_GAME_TEXT_INSTALLED;
 pub const SYSTEM_QUIT_DUPLICATE_NOT_INSTALLED: usize = 0;
 pub const SYSTEM_QUIT_DUPLICATE_INSTALLED_YES: usize = 1;
-pub const SYSTEM_QUIT_NOOP_ACTION_NOT_INSTALLED: usize = 0;
 pub const SYSTEM_QUIT_NOOP_ACTION_INSTALLED_YES: usize = 1;
-pub const SYSTEM_QUIT_RETURN_DESKTOP_ACTION_NOT_INSTALLED: usize = 0;
 pub const SYSTEM_QUIT_RETURN_DESKTOP_ACTION_INSTALLED_YES: usize = 1;
-pub const PROPERTY_NEW_BUTTON_CONTROLLER_ACTIVATE_NOT_INSTALLED: usize = 0;
 pub const PROPERTY_NEW_BUTTON_CONTROLLER_ACTIVATE_INSTALLED_YES: usize = 1;
 pub const SYSTEM_QUIT_SAVE_GAME_TEXT_NOT_INSTALLED: usize = 0;
 pub const SYSTEM_QUIT_SAVE_GAME_TEXT_INSTALLED_YES: usize = 1;
@@ -1086,11 +1047,6 @@ pub const PROFILE_SELECT_WRAPPER_RVA: u32 = 0x820a20;
 /// FixOrderJobSequence so the existing menu/job pump owns both jobs rather than a private manual pump.
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub const MENU_JOB_CHAIN_MENU_JOBS_RVA: u32 = 0x7a8ee0;
-/// Native ProfileSelect LoadJob builder (2.7.2.0 `0x1408279b0`; 1.16.2 deobf `0x140826510`, 1.16.1
-/// dump `FUN_140826600`).
-/// ABI: `rcx=&out_job_slot, rdx=dialog+0x50/list, r8d=profile_id, r9=*(dialog+0x1cc8)`.
-#[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
-pub const SYSTEM_QUIT_PROFILE_LOAD_JOB_BUILDER_RVA: u32 = 0x8279b0;
 /// Native Quit Game return-title chain builder (2.7.2.0 `0x14079ea30`; 1.16.2 deobf `0x14079d700`,
 /// 1.16.1 dump `FUN_14079d7f0`).
 pub const SYSTEM_QUIT_RETURN_TITLE_CHAIN_BUILDER_RVA: u32 = 0x79ea30;

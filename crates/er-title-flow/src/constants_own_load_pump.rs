@@ -26,8 +26,6 @@ pub const MENUJOB_RESULT_SUBCODE_4_OFFSET: usize = 0x4;
 /// `CS::MenuJobState` enum (dump `/auto_structs/MenuJobState` len 4): Continue=1, Success=2, Failed=3.
 /// `MenuJobResult::ShouldContinue` (1.16.2 0x1407a92f0) is exactly `Continue < state`, i.e. done == state>1.
 pub const MENUJOB_STATE_CONTINUE: i32 = 1;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const MENUJOB_STATE_SUCCESS: i32 = 2;
 pub const MENUJOB_STATE_FAILED: i32 = 3;
 /// GameDataMan singleton global (2.7.2.0 .data abs `0x143d64fb8`, == `CONTINUE_MANAGER_GLOBAL_RVA`
 /// deref base).
@@ -90,8 +88,6 @@ pub const OWN_STEPPER_MOUNT_POLL_TIMEOUT_MS: u64 = 10_000;
 pub const OWN_STEPPER_DRIVE_TIMEOUT_MS: u64 = 10_000;
 pub const OWN_STEPPER_MENU_BUILD_TIMEOUT_MS: u64 = 50_000;
 pub const OWN_STEPPER_S2_PHASE_TIMEOUT_MS: u64 = 20_000;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const OWN_STEPPER_IDX6_SETTLE_TICKS: u64 = 120;
 pub const CAP_SELECTOR_TICK_LOG_INTERVAL_TICKS: usize = 120;
 
 pub const OWN_STEPPER_PHASE_CONTINUE: usize = OwnStepperPhase::Continue as usize;
@@ -277,31 +273,5 @@ pub const OWN_STEPPER_B80_PREVIEW_LANE: i32 = OwnStepperB80State::PreviewLane as
 /// GameMan+0xb80 == 0: idle/drained; fire the LoadSaveData initiator 0x14067c500 -> b80=2
 /// (reusing the resident iodev request the preview started).
 pub const OWN_STEPPER_B80_IDLE: i32 = OwnStepperB80State::Idle as i32;
-/// idx6 calls to wait (MoveMapStep settle) before deserializing the real slot.
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const OWN_STEPPER_IDX6_SETTLE: u64 = OWN_STEPPER_IDX6_SETTLE_TICKS;
 pub static mut OWN_STEPPER_SHIM: [usize; OWN_STEPPER_SHIM_LEN] =
     [TITLE_OWNER_SCAN_START_ADDRESS; OWN_STEPPER_SHIM_LEN];
-/// Direct build: persistent buffers for building a ProfileLoadDialog directly via
-/// dialog_factory 0x14081fe00 (bypassing the input-gated router_this/d180-on-confirm layer that
-/// never builds headless). `cap[0]` = owner+0x138 (the ctor r8 = *(capture+8)); the factory reads
-/// *(rcx). `ctx` is the zeroed incoming-ctx the factory reads to build the (empty cosmetic) label.
-/// Both persistent (the built dialog retains a pointer to the ctx), so static, never stack.
-pub const DIRECT_BUILD_CAP_LEN: usize = 1;
-pub static mut DIRECT_BUILD_CAP: [usize; DIRECT_BUILD_CAP_LEN] =
-    [TITLE_OWNER_SCAN_START_ADDRESS; DIRECT_BUILD_CAP_LEN];
-pub const DIRECT_BUILD_CTX_LEN: usize = 8;
-pub static mut DIRECT_BUILD_CTX: [usize; DIRECT_BUILD_CTX_LEN] =
-    [TITLE_OWNER_SCAN_START_ADDRESS; DIRECT_BUILD_CTX_LEN];
-/// One-shot latch so the native build fires at most once per run.
-pub static OWN_STEPPER_DIRECT_BUILT: AtomicUsize = AtomicUsize::new(OWN_STEPPER_DIRECT_BUILT_NO);
-pub const OWN_STEPPER_DIRECT_BUILT_NO: usize = false as usize;
-pub const OWN_STEPPER_DIRECT_BUILT_YES: usize = true as usize;
-/// Model B (live_dialog_enabled): one-shot latch so the live Load-Game node's native run
-/// 0x1409ac1f0 fires at most once per run (a re-fire would double-build / leak the dialog).
-#[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
-pub static OWN_STEPPER_LIVE_FIRED: AtomicUsize = AtomicUsize::new(OWN_STEPPER_LIVE_FIRED_NO);
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const OWN_STEPPER_LIVE_FIRED_NO: usize = false as usize;
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const OWN_STEPPER_LIVE_FIRED_YES: usize = true as usize;

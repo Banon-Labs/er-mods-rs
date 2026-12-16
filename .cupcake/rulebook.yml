@@ -39,6 +39,14 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_authorize_without_run_stamp.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_authorize_without_run_stamp.sh"'
     timeout_seconds: 30
 
+  # Does the closer hand over `authorize <sha>` lines but leave out another branch the session
+  # committed that is still unpushed? Read by authorize_all_pending
+  # (ER-EFFECTS-AUTHORIZE-ALL-PENDING). Registered for the timeout: it runs a few git reads per
+  # committed branch, capped at 4 s in all.
+  last_assistant_authorize_all_pending:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_authorize_all_pending.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_authorize_all_pending.sh"'
+    timeout_seconds: 8
+
   # Does the closer ask the user more than one question, or put a statement around the one it
   # asks? Read by one_question_per_message (ER-EFFECTS-ONE-QUESTION). Registered so the entry
   # resolves the script from `$CLAUDE_PROJECT_DIR` or the checkout like its neighbours; the

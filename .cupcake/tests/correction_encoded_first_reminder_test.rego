@@ -23,6 +23,16 @@ test_context_on_correction if {
 	contains(c, "before any action on the instance")
 }
 
+test_context_names_the_pre_commit_form if {
+	ctxs := guard.add_context with input as ups_event("CORRECTION|I thought we can't use VAs, we have to use RVAs because not everyone has a base of 0x1_4000_0000?")
+	some c in ctxs
+	contains(c, "0x1_4000_0000")
+	contains(c, "what code may contain")
+	contains(c, "called from scripts/hooks/pre-commit")
+	contains(c, "--selftest")
+	contains(c, "a guard plus tests under .cupcake/")
+}
+
 test_context_on_object_signal if {
 	ctxs := guard.add_context with input as ups_event({"output": "CORRECTION|Why did you stash them?", "exit_code": 0})
 	count(ctxs) == 1

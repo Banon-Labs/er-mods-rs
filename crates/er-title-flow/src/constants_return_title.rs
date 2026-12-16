@@ -96,9 +96,6 @@ pub use er_telemetry_core::counters::SWITCH_ORACLE_MMS_STEP;
 /// So these two fields are the destination-valid RAM semaphore for the reload's retention.
 pub const GAME_MAN_MOVE_MAP_STEP_BLOCK_ID_14_OFFSET: usize = 0x14;
 pub const GAME_MAN_LOAD_TARGET_MAP_ID_AC8_OFFSET: usize = 0xac8;
-/// BlockId sentinel meaning "no destination" (skip the map load).
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const MOVE_MAP_BLOCK_ID_NONE: u32 = 0xffff_ffff;
 /// 1.16.1 dump `FUN_140508d30` returns `WorldChrMan.field47_0x1e524 == 2` = world genuinely
 /// stable/ready -- a stronger world-ready oracle than can_move. RE-verified offset + constant.
 pub const WORLD_CHR_MAN_WORLD_STABLE_1E524_OFFSET: usize = 0x1e524;
@@ -276,12 +273,6 @@ pub const BLOCKRES_SECOND_FILECAP_48_OFFSET: usize = 0x48;
 pub const FILECAP_STATUS_88_OFFSET: usize = 0x88;
 pub const FILECAP_DATA_90_OFFSET: usize = 0x90;
 pub const FILECAP_STATUS_LOADED: i32 = 0x04;
-// The block-load phase value the game's own data-null retry writes (phase-2 handler 0x140616af0
-// sets +0x35=5 when worldBlockInfo+0x28 != 0). Do not force it: forcing the phase re-runs
-// phase-1's find-or-insert, which refcount-bumps the same stale cap and re-issues no read; the
-// stale-cap fix re-enqueues instead.
-#[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
-pub const BLOCKRES_PHASE_TEARDOWN_RETRY: u8 = 5;
 // --- FD4 file-cap re-issue path (RE 2026-07-17 on the 1.16.2 eldenring-deobf.bin; the addresses
 // in this block are 1.16.2 except the ENQUEUE primitive, 2.7.2.0 0x1426a1760) ---
 // The stale second-load cap is status +0x88==4 (loaded) with data +0x90==NULL because world teardown
@@ -428,23 +419,14 @@ pub static START_SAVE_REDIRECT: Once = Once::new();
 /// hook is a pure passthrough that logs the c30-write gate, c30 before/after, and a
 /// window of the resident save buffer to diagnose why GameMan+0xc30 stays default.
 pub use er_telemetry_core::counters::C30_WRITER_HOOK_INSTALLED;
-pub const C30_WRITER_HOOK_NOT_INSTALLED: usize = 0;
-pub const C30_WRITER_HOOK_INSTALLED_YES: usize = 1;
-pub static START_C30_WRITER_HOOK: Once = Once::new();
 /// Rate limit for the c30-writer diagnostic log: only the first few calls are logged
 /// (the cold deserialize drives a small bounded number of c30-writer entries).
 pub use er_telemetry_core::counters::C30_WRITER_LOG_COUNT;
-pub const C30_WRITER_LOG_MAX: usize = 8;
-/// Bytes of the resident save buffer (rdx) to dump as hex from the c30-writer enter,
-/// so the real target map record can be spotted offline. Read-only header window.
-pub const C30_WRITER_BUFFER_DUMP_BYTES: usize = 0x40;
 /// Last vtable-validated MessageBoxDialog built by the game. Unlike CONNECTION_ERROR_DIALOG this
 /// is never used to auto-dismiss; telemetry reads it at the end of a run to fail the oracle if a
 /// blocking dialog is still alive after character/world load.
 pub static MSGBOX_LAST_DIALOG: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub static MSGBOX_TOTAL_BUILDS: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
-#[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
-pub static MSGBOX_POSTLOAD_BUILDS: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
 pub static MSGBOX_LAST_ARG_RCX: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub static MSGBOX_LAST_ARG_RDX: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub static MSGBOX_LAST_ARG_R8: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);

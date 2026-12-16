@@ -27,15 +27,6 @@ pub fn system_quit_path_for_windows(path: &str) -> Vec<u16> {
     wide_z(&win)
 }
 
-#[allow(dead_code)] // Retained: Wide-picker path decode, beside the live wide/Windows path helpers it belongs with.
-pub fn system_quit_path_from_windows_picker(path: &[u16]) -> Option<String> {
-    let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-    if end == 0 {
-        return None;
-    }
-    String::from_utf16(&path[..end]).ok()
-}
-
 pub fn system_quit_windows_path_for_log(path: &str) -> String {
     if let Some(rest) = path
         .strip_prefix("Z:\\")

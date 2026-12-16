@@ -40,8 +40,6 @@
 0x2acd090   exempt:role-alias             # TITLE_FLOW_CONTEXT_VTABLE_RVA (was 0x2ac7f20)  || CS::TitleFlowContext::vftable (VA 0x142ac7f20).
 0x3000000   exempt:not-an-address         # MODULE_SPAN_FALLBACK, TEXT_SIZE  || A SPAN/EXTENT bound (0x3000000 = 48 MiB), used as a fallback for
 0x4000000   exempt:not-an-address         # GAME_TEXT_RVA_LIMIT, SELF_DLL_SIZE_FALLBACK  || A 64 MiB LIMIT, not an RVA -- and the two names are GENUINELY DI
-0x4590b78   todo:centralize-global-rva    # CS_FLIPPER_SINGLETON_RVA (was 0x4589ad8)  || GLOBAL_CSFlipper singleton; 116 xrefs including CleanupUpdate/MainUpdate lazy construction and timing reads/writes.
-0x4864d48   todo:centralize-global-rva    # DLUID_SINGLETON_RVA, DluidInputManager (was 0x485dc18)  || GLOBAL_DLUserInputManager singleton; 84 xrefs including DLUID::DLUserInputManagerImpl::_Initialize.
 
 # ---------------------------------------------------------------------------------------------
 # ADJUDICATED 2026-08-30, after `check-rva-alias-drift.py` was widened from the single-`DECL`
@@ -104,7 +102,6 @@
 0x241ae90   exempt:role-alias             # SOFTWARE_KEYBOARD_SET_MAX_RVA, SOFTWARE_KEYBOARD_SET_MAX_VA (was 0x2416ee0)  || same SoftwareKeyboard recipe: build-time SIG generator vs runtime call target.
 
 # --- todo: one address written out twice with NO second viewpoint. This set must only SHRINK. ---
-0x3d67f48   todo:centralize-global-rva    # NOW_LOADING_SINGLETON_RVA, NowLoadingSingleton (was 0x3d60ec8)  || same CSNowLoadingHelperImp singleton, agreeing names; er-input-harness already derives GAME_MAN_SINGLETON_RVA from er-game-base and should do the same here.
 0x3d709a8   exempt:role-alias             # GAME_MAN_SINGLETON_RVA, GAME_MAN_SINGLETON_VA (was 0x3d6d988, the 1.17 value of the two build scripts)  || GAME_MAN_SINGLETON_VA is declared once in crates/er-game-base/build_vas.rs, which the build scripts of er-quit-menu-core and er-save-suppress both include! to assemble `mov rax,[rip+GameMan]` into their pins; er-game-base's GAME_MAN_SINGLETON_RVA is the runtime global. Until then each build script wrote its own copy under the same name, which is why this row was debt.
 
 # ---------------------------------------------------------------------------------------------

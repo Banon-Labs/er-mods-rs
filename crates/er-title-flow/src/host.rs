@@ -307,9 +307,6 @@ pub(crate) fn append_autoload_debug(args: std::fmt::Arguments<'_>) {
 pub(crate) fn append_crash_log(args: std::fmt::Arguments<'_>) {
     (host().append_crash_log)(args)
 }
-pub(crate) fn timeline_event(name: &str, frame: u64, fields: std::fmt::Arguments<'_>) {
-    (host().timeline_event)(name, frame, fields)
-}
 pub(crate) fn game_data_man_ptr_or_null() -> usize {
     (host().game_data_man_ptr_or_null)()
 }
@@ -322,7 +319,9 @@ pub(crate) fn runtime_heap_allocator_ptr_or_null() -> usize {
 // `ingamestep_request_code_name` and `movemapstep_step_name` are defined in
 // `constants_return_title.rs` and called directly. Their two `TitleFlowHost` fields are still
 // declared because er-quickload's `lib_parts/dll_entry_parts/bootstrap.rs` sets them by name;
-// nothing reads them.
+// nothing reads them. The same holds for `timeline_event`, `title_accept_byte_gate_enabled`,
+// `title_proceed_gate_enabled` and `install_auto_accept_hook`: the functions that called them were
+// deleted as dead code, so their wrappers went with them and their fields are set and never read.
 pub(crate) fn title_step_state_name(v: i32) -> &'static str {
     (host().title_step_state_name)(v)
 }
@@ -346,12 +345,6 @@ pub(crate) fn native_profile_capture_enabled() -> bool {
 }
 pub(crate) fn product_autoload_enabled() -> bool {
     (host().product_autoload_enabled)()
-}
-pub(crate) fn title_accept_byte_gate_enabled() -> bool {
-    (host().title_accept_byte_gate_enabled)()
-}
-pub(crate) fn title_proceed_gate_enabled() -> bool {
-    (host().title_proceed_gate_enabled)()
 }
 pub(crate) fn pab_advance_enabled() -> bool {
     (host().pab_advance_enabled)()
@@ -412,9 +405,6 @@ pub(crate) unsafe fn create_continue_trace_hook(
     original: &'static AtomicUsize,
 ) {
     unsafe { (host().create_continue_trace_hook)(_hooks, name, rva, hook_impl, original) }
-}
-pub(crate) fn install_auto_accept_hook() {
-    (host().install_auto_accept_hook)()
 }
 pub(crate) unsafe fn decode_thunk_hop(addr: usize) -> Option<usize> {
     unsafe { (host().decode_thunk_hop)(addr) }

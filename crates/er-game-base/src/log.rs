@@ -14,7 +14,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Suffix the previous run's file is renamed to when this process freshens a log.
 ///
@@ -206,6 +207,88 @@ pub fn open_truncated_with_header(
     Some(file)
 }
 
+/// Where a [`ShellLog`] file lives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShellLogBase {
+    /// Beside the game executable ([`game_directory_path`]), or `.` when that cannot be resolved.
+    GameDir,
+    /// The bare file name, so it resolves against the process's current directory.
+    Cwd,
+}
+
+/// One DLL's own fresh-per-process log, each line stamped `[+Nms]` from DLL attach.
+///
+/// Built with a `const` constructor so a shell holds it in a `static`. Shells keep their own
+/// `fn(fmt::Arguments)` wrappers over it, because `report_panics_to` and `set_hook_logger` take
+/// plain function pointers.
+///
+/// A line is `[+<ms>ms] <label>: <message>\n` with a label, or `[+<ms>ms] <message>\n` without.
+pub struct ShellLog {
+    file: &'static str,
+    label: Option<&'static str>,
+    base: ShellLogBase,
+    start_ms: OnceLock<u128>,
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+impl ShellLog {
+    pub const fn new(file: &'static str, label: Option<&'static str>, base: ShellLogBase) -> Self {
+        Self {
+            file,
+            label,
+            base,
+            start_ms: OnceLock::new(),
+        }
+    }
+
+    /// The file this log writes to.
+    pub fn path(&self) -> PathBuf {
+        match self.base {
+            ShellLogBase::GameDir => game_directory_path()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(self.file),
+            ShellLogBase::Cwd => PathBuf::from(self.file),
+        }
+    }
+
+    /// Anchor the `[+Nms]` stamps to now (DLL attach) and rotate the previous run's log aside.
+    pub fn reset(&self) {
+        let _ = self.start_ms.set(now_ms());
+        begin_fresh_run(&self.path());
+    }
+
+    /// Milliseconds since [`ShellLog::reset`], or since the first stamp if reset never ran.
+    pub fn elapsed_ms(&self) -> u128 {
+        let start = *self.start_ms.get_or_init(now_ms);
+        now_ms().saturating_sub(start)
+    }
+
+    /// Append one stamped line.
+    pub fn line(&self, args: std::fmt::Arguments<'_>) {
+        let line = self.format_line(self.elapsed_ms(), args);
+        self.write_line_to(&self.path(), &line);
+    }
+
+    fn format_line(&self, elapsed_ms: u128, args: std::fmt::Arguments<'_>) -> String {
+        match self.label {
+            Some(label) => format!("[+{elapsed_ms}ms] {label}: {args}\n"),
+            None => format!("[+{elapsed_ms}ms] {args}\n"),
+        }
+    }
+
+    fn write_line_to(&self, path: &Path, line: &str) {
+        if let Some(mut file) = open_fresh_run_append(path) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +391,60 @@ mod tests {
         unsafe { std::env::set_var(&key, "") };
         assert_eq!(redirected_artifact_path(&key, "artifact.log"), expected);
         unsafe { std::env::remove_var(&key) };
+    }
+
+    /// The two line shapes the shells wrote before they shared [`ShellLog`], byte for byte.
+    #[test]
+    fn shell_log_lines_keep_both_shapes() {
+        let labelled = ShellLog::new("x.log", Some("er-duel-rules"), ShellLogBase::GameDir);
+        assert_eq!(
+            labelled.format_line(42, format_args!("attach {}", 7)),
+            "[+42ms] er-duel-rules: attach 7\n"
+        );
+        let bare = ShellLog::new("x.log", None, ShellLogBase::Cwd);
+        assert_eq!(
+            bare.format_line(0, format_args!("attach {}", 7)),
+            "[+0ms] attach 7\n"
+        );
+    }
+
+    #[test]
+    fn shell_log_paths_keep_their_base() {
+        let game_dir = ShellLog::new("er-a.log", None, ShellLogBase::GameDir);
+        let expected = game_directory_path()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("er-a.log");
+        assert_eq!(game_dir.path(), expected);
+        let cwd = ShellLog::new("er-b.log", Some("er-b"), ShellLogBase::Cwd);
+        assert_eq!(cwd.path(), PathBuf::from("er-b.log"));
+    }
+
+    /// Each shape lands after the identity line, and a second line appends to the first.
+    #[test]
+    fn shell_log_writes_after_the_identity_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "er-game-base-shell-log-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        for (name, label, expected) in [
+            (
+                "labelled.log",
+                Some("er-x"),
+                "[+5ms] er-x: one\n[+5ms] er-x: two\n",
+            ),
+            ("bare.log", None, "[+5ms] one\n[+5ms] two\n"),
+        ] {
+            let log = ShellLog::new(name, label, ShellLogBase::Cwd);
+            let path = dir.join(name);
+            log.write_line_to(&path, &log.format_line(5, format_args!("one")));
+            log.write_line_to(&path, &log.format_line(5, format_args!("two")));
+            let body = fs::read_to_string(&path).expect("log written");
+            let (identity, rest) = body.split_once('\n').expect("identity line");
+            assert!(identity.starts_with("build git="), "{body:?}");
+            assert_eq!(rest, expected);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
