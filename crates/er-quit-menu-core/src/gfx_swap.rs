@@ -69,15 +69,6 @@ pub fn set_profile_05_010_edit_armed(armed: bool) {
     PROFILE_05_010_EDIT_ARMED.store(armed, Ordering::SeqCst);
 }
 
-/// How many times each derivation has been served, for the telemetry line a run reads back.
-pub fn gfx_swap_serves() -> (usize, usize, usize) {
-    (
-        OPTIONS_02_040_QUIT6_SERVES.load(Ordering::SeqCst),
-        TEXT_INPUT_02_990_INLINE_SERVES.load(Ordering::SeqCst),
-        BUILD_URL_02_990_SERVES.load(Ordering::SeqCst),
-    )
-}
-
 /// Where one derivation's cache, counters, log tag and transform live together.
 ///
 /// Two cache keys reach the 02_990 path (`02_990_TextInput_PathEditor` and
@@ -462,11 +453,6 @@ pub unsafe fn profile_05_010_swap_to_edited(base: usize, file: usize) -> bool {
 static PROFILE_05_010_CANONICAL_FILE: AtomicUsize = AtomicUsize::new(0);
 static PROFILE_05_010_SHARED_OBJECT: AtomicUsize = AtomicUsize::new(0);
 
-/// How many picker-key opens came back as the title's own movie object.
-pub fn profile_05_010_shared_object_count() -> usize {
-    PROFILE_05_010_SHARED_OBJECT.load(Ordering::SeqCst)
-}
-
 static PROFILE_05_010_EDITED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 static PROFILE_05_010_FAILURES: AtomicUsize = AtomicUsize::new(0);
 static PROFILE_05_010_SERVES: AtomicUsize = AtomicUsize::new(0);
@@ -515,15 +501,6 @@ impl GfxServeSet {
         profile_select: true,
         profile_select_picker_key: false,
     };
-    /// Only the picker movie: a host that replaces a vanilla row rather than cloning new ones.
-    pub const PROFILE_SELECT_ONLY: Self = Self {
-        quit_grid: false,
-        build_url_field: false,
-        // The path editor is part of the picker, so a picker-only host still needs it.
-        path_editor_field: true,
-        profile_select: true,
-        profile_select_picker_key: false,
-    };
     /// Every movie a full row set needs, with the title's **Load Game** left as the game ships it.
     ///
     /// The same derivations as [`Self::ALL`]; only the key the picker's ProfileSelect is reached
@@ -532,18 +509,6 @@ impl GfxServeSet {
     pub const ALL_PICKER_KEYED: Self = Self {
         quit_grid: true,
         build_url_field: true,
-        path_editor_field: true,
-        profile_select: false,
-        profile_select_picker_key: true,
-    };
-    /// The picker's movies, with the title's **Load Game** left exactly as the game ships it.
-    ///
-    /// The same derivation as [`Self::PROFILE_SELECT_ONLY`], reached through the picker's own
-    /// cache key instead of the game's. What a host wants when its picker browses save
-    /// destinations and has no business re-laying out character select.
-    pub const PICKER_KEYED: Self = Self {
-        quit_grid: false,
-        build_url_field: false,
         path_editor_field: true,
         profile_select: false,
         profile_select_picker_key: true,

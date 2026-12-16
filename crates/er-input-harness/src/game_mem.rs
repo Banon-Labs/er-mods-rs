@@ -172,7 +172,7 @@ pub fn world_simulating() -> bool {
 // what both call sites in `drive.rs` actually want.
 const GAME_MAN_SINGLETON_RVA: usize = er_game_base::rva::GAME_MAN_SINGLETON_RVA;
 const GAME_MAN_SAVE_STATE_B80_OFFSET: usize = 0xb80;
-const NOW_LOADING_SINGLETON_RVA: usize = 0x3d67f48;
+const NOW_LOADING_SINGLETON_RVA: usize = er_game_base::rva::NOW_LOADING_SINGLETON_RVA;
 const NOW_LOADING_FLAG_ED_OFFSET: usize = 0xed;
 
 /// `GameMan::saveState` (+0xb80), low byte: 0 = the SL device is idle, non-zero = a save, a
@@ -249,7 +249,7 @@ pub fn now_loading() -> bool {
 // SyncInterval=1 to Present yet GetFrameStatistics shows 4 refreshes/present -> the frame is render-bound
 // (not ready within 1 vblank), not a loading-mode cap. Keep fixed_spf as a phase signal (target vs actual
 // divergence) but do not treat 0.05 as the cap mechanism; the earlier fixedspf-0.05 memory is refuted.
-const CS_FLIPPER_SINGLETON_RVA: usize = 0x4590b78;
+const CS_FLIPPER_SINGLETON_RVA: usize = er_game_base::rva::CS_FLIPPER_SINGLETON_RVA;
 const CS_FLIPPER_FIXED_SPF_1C_OFFSET: usize = 0x1c;
 const CS_FLIPPER_MODE_CURRENT_C_OFFSET: usize = 0xc;
 

@@ -32,6 +32,9 @@
 #   * skipped: a slug or path token (`docs/proven.md`, but not `runtime-proven`), a table cell, an
 #     attributive use ("a proven exception"), and a negated, modal or reported occurrence ("not
 #     proven", "can be proven", "what is proven and what isn't");
+#   * skipped: the uppercase verdict word `scripts/er-frida-evidence.py --check` prints, when the
+#     sentence marks it as output (a reporting verb before it, the verdict's fields after it, or
+#     the tool named in the sentence), e.g. "`--check --crate` now says PROVEN";
 #   * the evidence half searches the whole turn's prose unstripped, since a run id usually sits in
 #     a fenced block.
 #

@@ -589,6 +589,14 @@ test_worktree_guard_test_suite_is_allowed if {
 	count(bash_no_python_file_write.deny) == 0 with input as bash_with_signal(abs_cmd, concat("", ["GUARDTEST ", abs_suite, "\n"]))
 }
 
+# A `git status` and `git diff` before the suite, the cd target spelled with `~`: the signal
+# judges the gits (`git_status_diff_reads_only`), and the policy admits the operand its line names.
+test_guard_test_suite_after_git_status_and_diff if {
+	cmd := "cd ~/.config/cupcake && git status --short && git diff --stat && timeout 28 python3 tests/check_background_tails.py | tail -2"
+	count(bash_no_python_file_write.deny) == 0 with input as bash_with_signal(cmd, "GUARDTEST tests/check_background_tails.py\n")
+	count(bash_no_python_file_write.deny) == 1 with input as bash_with_signal(cmd, "UNKNOWN tests/check_background_tails.py a write-capable tool in the same command\n")
+}
+
 test_worktree_guard_test_suite_without_a_guardtest_verdict_is_denied if {
 	rel_cmd := concat("", ["cd ", guard_wt, " && timeout 25 python3 tests/check_cleanup_handoff.py"])
 	every signal in [

@@ -85,7 +85,6 @@ unsafe extern "system" {
     // `LPCSTR` in the Win32 headers -- declared as `c_char` so call sites can pass a `c""`
     // literal's pointer directly instead of hand-rolling a NUL-terminated byte string.
     fn GetModuleHandleA(module_name: *const core::ffi::c_char) -> *mut c_void;
-    fn GetProcAddress(module: *mut c_void, name: *const core::ffi::c_char) -> *mut c_void;
     fn RtlCaptureStackBackTrace(
         frames_to_skip: u32,
         frames_to_capture: u32,
@@ -121,7 +120,7 @@ pub unsafe extern "system" fn DllMain(
                 &log_path(),
                 format_args!(
                     "loaded module_base=0x{module_base:x}; standalone portrait+stats shell; wine={}",
-                    is_wine()
+                    er_game_base::wine::running_under_wine()
                 ),
             );
             // The capture pipeline's observation points: the now-loading helper observer
@@ -129,7 +128,7 @@ pub unsafe extern "system" fn DllMain(
             // owns the tip region). Both log-and-degrade if the game module is absent.
             er_loading_portrait_core::install_now_loading_helper_observer_hooks();
             er_loading_portrait_core::install_tip_suppression_hook();
-            if is_wine() {
+            if er_game_base::wine::running_under_wine() {
                 // Wine/Proton: composite in-swapchain via the shared Present compositor.
                 er_d3d12_compositor::set_log_sink(append_compositor_log);
                 er_d3d12_compositor::set_frame_provider(portrait_stats_compositor_frame);
@@ -195,21 +194,6 @@ fn append_named_log(path: &std::path::Path, args: std::fmt::Arguments<'_>) {
         .map(|duration| duration.as_millis())
         .unwrap_or(0);
     er_game_base::log::append_line(path, format_args!("[{now_ms}] {args}"));
-}
-
-#[cfg(windows)]
-fn is_wine() -> bool {
-    static CACHED: AtomicUsize = AtomicUsize::new(0); // 0=unknown, 1=wine, 2=native
-    match CACHED.load(Ordering::SeqCst) {
-        1 => return true,
-        2 => return false,
-        _ => {}
-    }
-    let ntdll = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr()) };
-    let wine = !ntdll.is_null()
-        && !unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr()) }.is_null();
-    CACHED.store(if wine { 1 } else { 2 }, Ordering::SeqCst);
-    wine
 }
 
 fn gate_on() -> bool {

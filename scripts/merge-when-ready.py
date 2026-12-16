@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Merge pull requests once they are ready, and stop at the first one that cannot be.
+
+    python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo `OWNER/NAME`] [--interval `SECONDS`]
+    python3 scripts/merge-when-ready.py --selftest
+
+Run it with run_in_background. Each round it reads every PR still open (`gh pr view`, `gh pr
+checks`) and merges one that is open, not a draft, not in conflict with its base and whose checks
+all passed or were skipped, with `gh pr merge <N> --merge`, then runs `scripts/after-merge-cleanup.py
+<N>` to remove the worktree that held its branch. A PR merged by someone else gets the same cleanup;
+a PR closed without merging is dropped.
+
+It exits as soon as something needs the agent, so the task notification fires then and not hours
+later:
+
+    0  every PR is merged or closed, and every cleanup succeeded
+    2  bad arguments, or `gh` could not read a PR five rounds in a row
+    3  a PR conflicts with its base (`mergeable` `CONFLICTING` or `mergeStateStatus` `DIRTY`)
+    4  a check failed or was cancelled
+    5  `gh pr merge` refused
+    6  every PR is merged or closed, but a cleanup kept a worktree (its output says why)
+
+The last line it prints names the PR and the reason. A hand-written `while`/`until` loop around
+`gh pr merge` printed "merge refused, retrying" for hours on a PR in conflict with main and never
+exited, so nothing woke the agent; the PreToolUse guard
+`.cupcake/policies/claude/no_gh_pr_merge_loop.rego` (`ER-EFFECTS-NO-GH-PR-MERGE-LOOP`) now refuses
+such a loop and names this script.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+HERE = Path(__file__).resolve().parent
+CLEANUP = HERE / "after-merge-cleanup.py"
+
+EXIT_OK = 0
+EXIT_UNREADABLE = 2
+EXIT_CONFLICT = 3
+EXIT_RED = 4
+EXIT_REFUSED = 5
+EXIT_CLEANUP_KEPT = 6
+
+MAX_READ_FAILURES = 5
+GREEN_BUCKETS = {"pass", "skipping"}
+RED_BUCKETS = {"fail", "cancel"}
+
+Runner = Callable[[list[str]], "tuple[int, str, str]"]
+
+
+def run_process(argv: list[str]) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out: {' '.join(argv)}"
+    except OSError as e:
+        return 127, "", str(e)
+    return p.returncode, p.stdout, p.stderr
+
+
+@dataclass
+class Merger:
+    prs: list[int]
+    repo: str | None = None
+    interval: float = 30.0
+    run: Runner = run_process
+    sleep: Callable[[float], None] = time.sleep
+    out: Callable[[str], None] = field(default=lambda line: print(line, flush=True))
+    open_prs: list[int] = field(init=False)
+    failures: dict[int, int] = field(init=False, default_factory=dict)
+    last_note: dict[int, str] = field(init=False, default_factory=dict)
+    cleanup_kept: list[int] = field(init=False, default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.open_prs = list(dict.fromkeys(self.prs))
+
+    def gh(self, *args: str) -> list[str]:
+        argv = ["gh", *args]
+        if self.repo:
+            argv += ["--repo", self.repo]
+        return argv
+
+    def note(self, pr: int, text: str) -> None:
+        """Print a PR's waiting state once per change, not once per poll."""
+        if self.last_note.get(pr) != text:
+            self.last_note[pr] = text
+            self.out(f"PR #{pr}: {text}")
+
+    def cleanup(self, pr: int) -> None:
+        rc, so, se = self.run([sys.executable, str(CLEANUP), str(pr)])
+        for line in (so + se).splitlines():
+            self.out(f"  {line}")
+        if rc != 0:
+            self.cleanup_kept.append(pr)
+            self.out(f"PR #{pr}: after-merge-cleanup exited {rc}")
+
+    def read(self, pr: int) -> dict | None:
+        rc, so, se = self.run(self.gh("pr", "view", str(pr), "--json",
+                                      "state,isDraft,mergeable,mergeStateStatus,headRefName"))
+        if rc != 0:
+            self.out(f"PR #{pr}: gh pr view exited {rc}: {se.strip() or so.strip()}")
+            return None
+        try:
+            return json.loads(so)
+        except json.JSONDecodeError:
+            self.out(f"PR #{pr}: gh pr view printed no JSON: {so.strip()[:200]}")
+            return None
+
+    def checks(self, pr: int) -> list[dict] | None:
+        """The PR's checks, [] when none are reported yet, None when gh failed."""
+        rc, so, se = self.run(self.gh("pr", "checks", str(pr), "--json", "name,bucket,state"))
+        try:
+            data = json.loads(so)
+            if isinstance(data, list):
+                return data
+        except json.JSONDecodeError:
+            pass
+        if "no checks reported" in (se + so).lower():
+            return []
+        self.out(f"PR #{pr}: gh pr checks exited {rc}: {se.strip() or so.strip()}")
+        return None
+
+    def step(self, pr: int) -> int | None:
+        """One look at one PR. An exit code ends the run; "done" removes it; None waits."""
+        view = self.read(pr)
+        if view is None:
+            self.failures[pr] = self.failures.get(pr, 0) + 1
+            if self.failures[pr] >= MAX_READ_FAILURES:
+                self.out(f"STOP PR #{pr}: gh could not read it {MAX_READ_FAILURES} rounds in a row")
+                return EXIT_UNREADABLE
+            return None
+        self.failures[pr] = 0
+        state = view.get("state")
+        if state == "MERGED":
+            self.out(f"PR #{pr}: merged")
+            self.cleanup(pr)
+            return -1
+        if state == "CLOSED":
+            self.out(f"PR #{pr}: closed without merging; dropped")
+            return -1
+        mergeable = view.get("mergeable")
+        status = view.get("mergeStateStatus")
+        if mergeable == "CONFLICTING" or status == "DIRTY":
+            self.out(f"STOP PR #{pr}: conflicts with its base (mergeable={mergeable} "
+                     f"mergeStateStatus={status}); resolve it on {view.get('headRefName')}")
+            return EXIT_CONFLICT
+        checks = self.checks(pr)
+        if checks is None:
+            return None
+        red = sorted(c.get("name", "?") for c in checks if c.get("bucket") in RED_BUCKETS)
+        if red:
+            self.out(f"STOP PR #{pr}: check failed: {', '.join(red)}")
+            return EXIT_RED
+        if view.get("isDraft"):
+            self.note(pr, "draft; waiting for it to be marked ready")
+            return None
+        if not checks:
+            self.note(pr, "no checks reported yet")
+            return None
+        pending = sorted(c.get("name", "?") for c in checks if c.get("bucket") not in GREEN_BUCKETS)
+        if pending:
+            self.note(pr, f"waiting on {len(pending)} check(s): {', '.join(pending[:5])}")
+            return None
+        if mergeable != "MERGEABLE":
+            self.note(pr, f"checks green; GitHub has not computed mergeability (mergeable={mergeable})")
+            return None
+        rc, so, se = self.run(self.gh("pr", "merge", str(pr), "--merge"))
+        if rc != 0:
+            why = (se.strip() or so.strip() or f"exit {rc}").splitlines()[-1]
+            self.out(f"STOP PR #{pr}: gh pr merge refused: {why}")
+            return EXIT_REFUSED
+        self.out(f"PR #{pr}: merged by this script")
+        self.cleanup(pr)
+        return -1
+
+    def run_until_done(self) -> int:
+        self.out(f"watching PR(s) {', '.join(f'#{p}' for p in self.open_prs)}"
+                 f"{f' in {self.repo}' if self.repo else ''}, every {self.interval:g}s")
+        while self.open_prs:
+            for pr in list(self.open_prs):
+                verdict = self.step(pr)
+                if verdict == -1:
+                    self.open_prs.remove(pr)
+                elif verdict is not None:
+                    return verdict
+            if self.open_prs:
+                self.sleep(self.interval)
+        if self.cleanup_kept:
+            self.out("DONE every PR is merged or closed; after-merge-cleanup kept a worktree for "
+                     + ", ".join(f"#{p}" for p in self.cleanup_kept))
+            return EXIT_CLEANUP_KEPT
+        self.out("DONE every PR is merged or closed")
+        return EXIT_OK
+
+
+# --- selftest ---------------------------------------------------------------------------------
+
+
+class FakeGh:
+    """Answers `gh pr view/checks/merge` and the cleanup call from scripted per-PR timelines.
+
+    `views[pr]` is a list of `gh pr view` JSON objects, one per read (the last repeats); `checks`
+    likewise; `merge[pr]` is the (rc, stderr) `gh pr merge` returns. A merge that succeeds makes
+    later reads say `MERGED`."""
+
+    def __init__(self, views, checks=None, merge=None, cleanup_rc=0):
+        self.views = {k: list(v) for k, v in views.items()}
+        self.checks = {k: list(v) for k, v in (checks or {}).items()}
+        self.merge = merge or {}
+        self.cleanup_rc = cleanup_rc
+        self.calls: list[list[str]] = []
+        self.merged: set[int] = set()
+
+    @staticmethod
+    def _next(seq):
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+    def __call__(self, argv: list[str]) -> tuple[int, str, str]:
+        self.calls.append(argv)
+        if argv[1] == str(CLEANUP):
+            return self.cleanup_rc, f"cleanup {argv[2]}\n", ""
+        assert argv[0] == "gh", argv
+        verb, pr = argv[2], int(argv[3])
+        if verb == "view":
+            if pr in self.merged:
+                return 0, json.dumps({"state": "MERGED"}), ""
+            return 0, json.dumps(self._next(self.views[pr])), ""
+        if verb == "checks":
+            seq = self.checks.get(pr)
+            if not seq:
+                return 1, "", "no checks reported on the 'x' branch"
+            return 0, json.dumps(self._next(seq)), ""
+        if verb == "merge":
+            rc, err = self.merge.get(pr, (0, ""))
+            if rc == 0:
+                self.merged.add(pr)
+            return rc, "", err
+        raise AssertionError(argv)
+
+
+def _open(**kw):
+    base = {"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN", "headRefName": "feat/x"}
+    base.update(kw)
+    return base
+
+
+GREEN = [{"name": "stage / lint", "bucket": "pass"}, {"name": "report", "bucket": "skipping"}]
+PENDING = [{"name": "stage / lint", "bucket": "pending"}, {"name": "report", "bucket": "pass"}]
+RED = [{"name": "stage / lint", "bucket": "fail"}, {"name": "report", "bucket": "pass"}]
+
+
+def _run(fake: FakeGh, prs, repo=None) -> tuple[int, list[str], int]:
+    lines: list[str] = []
+    sleeps: list[float] = []
+    m = Merger(prs, repo=repo, interval=1, run=fake, sleep=sleeps.append, out=lines.append)
+    return m.run_until_done(), lines, len(sleeps)
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def check(name: str, cond: bool, detail: object = "") -> None:
+        print(f"{'ok  ' if cond else 'FAIL'} {name}" + ("" if cond else f": {detail}"))
+        if not cond:
+            failures.append(name)
+
+    def merges(fake):
+        return [c for c in fake.calls if c[:3] == ["gh", "pr", "merge"]]
+
+    def cleanups(fake):
+        return [c[2] for c in fake.calls if c[1] == str(CLEANUP)]
+
+    # The incident: a PR in conflict with main. It stops at once, before any merge attempt.
+    fake = FakeGh({7: [_open(mergeable="CONFLICTING", mergeStateStatus="DIRTY")]}, {7: [GREEN]})
+    rc, lines, sleeps = _run(fake, [7])
+    check("conflict exits 3", rc == EXIT_CONFLICT, (rc, lines))
+    check("conflict names the PR", "STOP PR #7: conflicts with its base" in lines[-1], lines)
+    check("conflict tries no merge", not merges(fake), fake.calls)
+    check("conflict does not sleep", sleeps == 0, sleeps)
+
+    # `DIRTY` alone, on a draft, still stops.
+    fake = FakeGh({8: [_open(isDraft=True, mergeable="UNKNOWN", mergeStateStatus="DIRTY")]})
+    rc, lines, _ = _run(fake, [8])
+    check("DIRTY on a draft exits 3", rc == EXIT_CONFLICT, (rc, lines))
+
+    # A conflict appearing on a later round, after pending checks.
+    fake = FakeGh({9: [_open(), _open(mergeable="CONFLICTING", mergeStateStatus="DIRTY")]},
+                  {9: [PENDING]})
+    rc, lines, sleeps = _run(fake, [9])
+    check("later conflict exits 3 after one wait", rc == EXIT_CONFLICT and sleeps == 1, (rc, sleeps, lines))
+
+    # A red check.
+    fake = FakeGh({10: [_open()]}, {10: [PENDING, RED]})
+    rc, lines, sleeps = _run(fake, [10])
+    check("red check exits 4", rc == EXIT_RED, (rc, lines))
+    check("red names the check", "STOP PR #10: check failed: stage / lint" in lines[-1], lines)
+    check("red tries no merge", not merges(fake), fake.calls)
+
+    # A cancelled check is red too, even on a draft.
+    fake = FakeGh({11: [_open(isDraft=True)]}, {11: [[{"name": "ci", "bucket": "cancel"}]]})
+    rc, _, _ = _run(fake, [11])
+    check("cancelled check on a draft exits 4", rc == EXIT_RED, rc)
+
+    # A refused merge: the exact gh message from the incident.
+    refusal = ("X Pull request Banon-Labs/er-mods-rs#12 is not mergeable: the merge commit "
+               "cannot be cleanly created.")
+    fake = FakeGh({12: [_open()]}, {12: [GREEN]}, merge={12: (1, refusal)})
+    rc, lines, sleeps = _run(fake, [12], repo="Banon-Labs/er-mods-rs")
+    check("refused merge exits 5", rc == EXIT_REFUSED, (rc, lines))
+    check("refusal quotes gh", "STOP PR #12: gh pr merge refused" in lines[-1]
+          and "cannot be cleanly created" in lines[-1], lines)
+    check("refused merge is tried once", len(merges(fake)) == 1, merges(fake))
+    check("refused merge gets no cleanup", not cleanups(fake), fake.calls)
+    check("--repo reaches gh", all(c[-2:] == ["--repo", "Banon-Labs/er-mods-rs"]
+                                   for c in fake.calls if c[0] == "gh"), fake.calls)
+
+    # Merged: draft, then pending, then green; it merges once and runs the cleanup.
+    fake = FakeGh({13: [_open(isDraft=True), _open(), _open()]}, {13: [PENDING, PENDING, GREEN]})
+    rc, lines, sleeps = _run(fake, [13])
+    check("merged exits 0", rc == EXIT_OK, (rc, lines))
+    check("merged after two waits", sleeps == 2, sleeps)
+    check("merge is `gh pr merge 13 --merge`", merges(fake) == [["gh", "pr", "merge", "13", "--merge"]],
+          merges(fake))
+    check("merged PR is cleaned up", cleanups(fake) == ["13"], fake.calls)
+    check("merged ends with DONE", lines[-1] == "DONE every PR is merged or closed", lines)
+
+    # Green checks but mergeability not computed yet: wait, then merge.
+    fake = FakeGh({14: [_open(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"), _open()]}, {14: [GREEN]})
+    rc, _, sleeps = _run(fake, [14])
+    check("UNKNOWN mergeability waits then merges", rc == EXIT_OK and sleeps == 1, (rc, sleeps))
+
+    # Merged by someone else: no merge call, cleanup still runs.
+    fake = FakeGh({15: [{"state": "MERGED"}]})
+    rc, _, _ = _run(fake, [15])
+    check("merged elsewhere exits 0", rc == EXIT_OK, rc)
+    check("merged elsewhere is cleaned up, not merged", cleanups(fake) == ["15"] and not merges(fake),
+          fake.calls)
+
+    # Closed without merging: dropped, nothing else.
+    fake = FakeGh({16: [{"state": "CLOSED"}]})
+    rc, lines, _ = _run(fake, [16])
+    check("closed exits 0", rc == EXIT_OK, (rc, lines))
+    check("closed gets no merge and no cleanup", not merges(fake) and not cleanups(fake), fake.calls)
+
+    # Several PRs: one merges, one is closed, one conflicts later. The conflict ends the run.
+    fake = FakeGh({17: [_open()], 18: [{"state": "CLOSED"}],
+                   19: [_open(isDraft=True), _open(mergeable="CONFLICTING", mergeStateStatus="DIRTY")]},
+                  {17: [GREEN], 19: [PENDING]})
+    rc, lines, _ = _run(fake, [17, 18, 19])
+    check("mixed set stops on the conflict", rc == EXIT_CONFLICT and "#19" in lines[-1], (rc, lines))
+    check("mixed set merged the green one first", cleanups(fake) == ["17"], fake.calls)
+
+    # A cleanup that keeps a worktree: the run finishes, then says so with exit 6.
+    fake = FakeGh({20: [_open()]}, {20: [GREEN]}, cleanup_rc=1)
+    rc, lines, _ = _run(fake, [20])
+    check("kept worktree exits 6", rc == EXIT_CLEANUP_KEPT and "#20" in lines[-1], (rc, lines))
+
+    # gh failing every read stops after MAX_READ_FAILURES rounds instead of looping.
+    def broken(argv):
+        return 1, "", "error connecting to api.github.com"
+    lines: list[str] = []
+    m = Merger([21], interval=1, run=broken, sleep=lambda _s: None, out=lines.append)
+    rc = m.run_until_done()
+    check("unreadable PR exits 2", rc == EXIT_UNREADABLE and "#21" in lines[-1], (rc, lines))
+
+    # A waiting state is printed once, not every poll.
+    fake = FakeGh({22: [_open(isDraft=True)] * 4 + [_open()]}, {22: [GREEN]})
+    rc, lines, _ = _run(fake, [22])
+    check("waiting note printed once", sum("draft" in line for line in lines) == 1, lines)
+
+    # PR numbers parse with a leading '#'.
+    check("parse '#5'", parse_pr("#5") == 5, parse_pr("#5"))
+
+    print(f"\n{'PASS' if not failures else 'FAIL'}: {len(failures)} failure(s)")
+    return 0 if not failures else 1
+
+
+def parse_pr(text: str) -> int:
+    num = text.lstrip("#")
+    if not num.isdigit():
+        raise argparse.ArgumentTypeError(f"{text!r} is not a PR number")
+    return int(num)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("prs", nargs="*", type=parse_pr, help="pull request numbers (#N accepted)")
+    ap.add_argument("--repo", default=None, help="OWNER/NAME, passed to gh as --repo")
+    ap.add_argument("--interval", type=float, default=30.0, help="seconds between rounds (default 30)")
+    ap.add_argument("--selftest", action="store_true", help="run the offline tests with a fake gh")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    if not a.prs:
+        ap.print_usage(sys.stderr)
+        return EXIT_UNREADABLE
+    return Merger(a.prs, repo=a.repo, interval=a.interval).run_until_done()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

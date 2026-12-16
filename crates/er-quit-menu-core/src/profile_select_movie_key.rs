@@ -127,20 +127,6 @@ impl Drop for PickerSubmitArm {
     }
 }
 
-/// Whether the private key is being served. False means every ProfileSelect open keeps the game's
-/// own resource name, which is what a host that wants the derived movie everywhere wants.
-pub fn picker_profile_select_key_installed() -> bool {
-    BUILD_INSTALLED.load(Ordering::SeqCst) != 0
-}
-
-/// How many opens were rewritten, and how many armed opens were declined.
-pub fn picker_profile_select_key_counts() -> (usize, usize) {
-    (
-        KEY_SWAPS.load(Ordering::SeqCst),
-        KEY_SWAPS_DECLINED.load(Ordering::SeqCst),
-    )
-}
-
 /// Compare a NUL-terminated UTF-16 string against ASCII, bounded and fault-safe.
 ///
 /// # Safety

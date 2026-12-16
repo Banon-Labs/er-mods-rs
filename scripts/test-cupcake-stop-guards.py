@@ -526,6 +526,19 @@ CASES = [
         "'run r10' is a task, not a correction, so an instance edit with no guard change must NOT halt",
     ),
     Case(
+        "correction_rva_instance_only.jsonl",
+        "called from scripts/hooks/pre-commit",
+        "session 1c016547: 'I thought we can't use VAs, we have to use RVAs ...' answered by fixing the "
+        "one constant and nothing that refuses the next commit carrying one; the halt names the "
+        "pre-commit form",
+    ),
+    Case(
+        "correction_precommit_check_first.jsonl",
+        None,
+        "the same correction answered by a new check script wired into scripts/hooks/pre-commit "
+        "before the constant is fixed -- must NOT halt",
+    ),
+    Case(
         "correction_peer_handback.jsonl",
         None,
         "session 1c016547: a subagent's hand-back (isMeta, origin.kind peer) lands in a 'run r10' turn "
@@ -565,6 +578,19 @@ CASES = [
         None,
         "the same claim beside the run id that observed it -- must NOT halt, or citing a run is "
         "punished the same as citing nothing",
+    ),
+    Case(
+        "proof_frida_verdict_quoted.jsonl",
+        None,
+        "the closing quotes the uppercase verdict word scripts/er-frida-evidence.py --check prints "
+        "('`--check --crate` now says PROVEN') -- tool output, not a claim about the game, so it "
+        "must NOT halt",
+    ),
+    Case(
+        "proof_frida_verdict_beside_claim.jsonl",
+        "cited nothing that observed it in the game",
+        "the same quoted verdict followed by 'so the fix is proven' -- the exemption covers the "
+        "verdict word only, and the claim beside it still halts",
     ),
     Case(
         "unscoped_state_claim.jsonl",
@@ -1565,6 +1591,76 @@ CASES = [
         ),
     ),
     Case(
+        "authorize_all_pending.jsonl",
+        "leaves out other branches this session committed",
+        "the incident's shape: the session committed two branches (one in the global cupcake "
+        "config through `git -C`), both unpushed, and the closer hands over `authorize` for one. "
+        "The other is pinned pending, so authorize_all_pending halts and names it",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_PENDING_OVERRIDE",
+                json.dumps({"fix/pr-body-count-names-match": "37d2294b9cef7ba566f32dd058bb7d9042e5fb0d"}),
+            ),
+        ),
+    ),
+    Case(
+        "authorize_all_pending.jsonl",
+        None,
+        "the same closer when the other branch is pushed or merged (nothing else pending): must "
+        "NOT halt",
+        (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
+    ),
+    Case(
+        "authorize_all_pending_background.jsonl",
+        "leaves out other branches this session committed",
+        "the incident's 72f6ca47: the meminfo commit ran with `run_in_background`, so its "
+        "tool_result names only the output file; the `[branch sha]` line is read from that file "
+        "(a committed fixture beside this one), the branch is pinned pending, and the closer that "
+        "hands over only the duel rules halts",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_PENDING_OVERRIDE",
+                json.dumps({"cleanup/r3-boards-shared-meminfo": "72f6ca47b763f537aa7b8dc05146a4b669c2a543"}),
+            ),
+        ),
+    ),
+    Case(
+        "authorize_all_pending_offered.jsonl",
+        "leaves out other branches this session committed",
+        "the incident's d03232d6: the cupcake-config branch was committed before the transcript, "
+        "so no commit of it is there; an earlier closer offered its `authorize` line, which "
+        "resolves to the branch (pinned pending), and the later closer that leaves it out halts",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_PENDING_OVERRIDE",
+                json.dumps({"fix/disowning-third-party-code": "d03232d6d7b77e7e20bfa3ea6f9fcdc615ffbd23"}),
+            ),
+        ),
+    ),
+    Case(
+        "authorize_all_pending_offered.jsonl",
+        None,
+        "the same transcript once the offered branch is pushed (nothing pinned pending): must NOT "
+        "halt",
+        (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
+    ),
+    Case(
+        "authorize_all_pending_named.jsonl",
+        None,
+        "the other branch still pending, but the closer names it and says why it is held back: "
+        "must NOT halt",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_PENDING_OVERRIDE",
+                json.dumps({"fix/pr-body-count-names-match": "37d2294b9cef7ba566f32dd058bb7d9042e5fb0d"}),
+            ),
+        ),
+    ),
+    Case(
         "clean.jsonl",
         None,
         "substantive work, no banned prose -- must NOT halt, or every turn wedges",
@@ -1676,6 +1772,14 @@ UPS_CASES = [
     ),
     ContextCase(
         "clean.jsonl",
+        "called from scripts/hooks/pre-commit",
+        "session 1c016547: a correction about what code may contain is told that its encoding is a "
+        "check the git pre-commit hook runs",
+        prompt="I thought we can't use VAs, we have to use RVAs because not everyone has a base of "
+               "0x1_4000_0000?",
+    ),
+    ContextCase(
+        "clean.jsonl",
         None,
         "a task prompt ('run r10') is not a correction and gets no correction-first line",
         prompt="run r10",
@@ -1756,6 +1860,8 @@ def substitute_head(text: str) -> str:
       `@@HEAD_FULL@@`    its full hash
       `@@BEFORE_HEAD@@`  an ISO timestamp one minute before the committer time of `HEAD`
       `@@AFTER_HEAD@@`   an ISO timestamp one minute after it
+      `@@FIXTURES@@`     the absolute path of the fixtures directory, for a fixture whose tool
+                         result names a file there (a backgrounded command's output file)
     """
     if "@@" not in text:
         return text
@@ -1769,6 +1875,7 @@ def substitute_head(text: str) -> str:
         .replace("@@HEAD_FULL@@", full)
         .replace("@@BEFORE_HEAD@@", iso(epoch - 60))
         .replace("@@AFTER_HEAD@@", iso(epoch + 60))
+        .replace("@@FIXTURES@@", str(FIXTURES))
     )
 
 
@@ -1918,6 +2025,10 @@ def run_hook_once(
         # The other repositories a fixture's Bash calls ran git in read nothing unless the case
         # pins their tips.
         env.pop("CUPCAKE_AUTHORIZE_SESSION_REPO_TIPS_OVERRIDE", None)
+        # authorize_all_pending asks git whether each branch a fixture's Bash calls committed is
+        # still unpushed; no branch is pending unless the case pins it, so this checkout's own
+        # branches never reach a verdict.
+        env["CUPCAKE_AUTHORIZE_PENDING_OVERRIDE"] = "{}"
         # The same for the tree state the commit-ask signal measures.
         env.pop("CUPCAKE_COMMIT_ASK_TREE_STATE", None)
         # merged_pr_worktree asks GitHub and `git worktree list` about any PR a closer says merged,

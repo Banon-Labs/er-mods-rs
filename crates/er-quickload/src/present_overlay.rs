@@ -4,10 +4,9 @@
 //! own decoded copy of the texture (bd `postcontinue-portrait-EXHAUSTIVE-2026-06-30`).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::core::{IUnknown, Interface};
 
 use crate::mh::{MH_Initialize, MH_STATUS};
@@ -228,7 +227,7 @@ pub(crate) use er_telemetry_core::counters::PRESENT_COMPOSITE_EARLY_SKIPS;
 /// composite-off ran 60s clean into gameplay. vkd3d/Proton isolates that work. An overlay on native
 /// Windows needs a separate swapchain/window or the game's own render primitives.
 fn composite_suppressed_on_native() -> bool {
-    !running_under_wine()
+    !er_game_base::wine::running_under_wine()
 }
 
 /// Run the per-frame cover composite (game render thread; never panics) and pass its
@@ -334,30 +333,6 @@ pub(crate) fn install_present_overlay_hook() {
         .ok();
 }
 
-/// True under Wine/Proton, detected by Wine's `ntdll!wine_get_version` export. Cached.
-pub(crate) fn running_under_wine() -> bool {
-    static CACHED: AtomicUsize = AtomicUsize::new(0); // 0=unknown, 1=native, 2=wine
-    match CACHED.load(Ordering::SeqCst) {
-        1 => return false,
-        2 => return true,
-        _ => {}
-    }
-    let is_wine = unsafe { GetModuleHandleW(windows::core::w!("ntdll.dll")) }
-        .ok()
-        .map(|h| {
-            unsafe {
-                windows::Win32::System::LibraryLoader::GetProcAddress(
-                    h,
-                    windows::core::s!("wine_get_version"),
-                )
-            }
-            .is_some()
-        })
-        .unwrap_or(false);
-    CACHED.store(if is_wine { 2 } else { 1 }, Ordering::SeqCst);
-    is_wine
-}
-
 /// Self-present budget (the game's first present lands ~+3.7s); past it the detour path alone
 /// carries the view.
 const BOOT_PUMP_MAX_MS: u128 = 20_000;
@@ -425,13 +400,13 @@ fn boot_present_pump() {
             // device (Present hr=0x887a0005; crash in the device-removed handler, 1.16.2
             // rva=0x1e8ad57). vkd3d tolerates it, so self-present only under Wine; elsewhere the
             // Present detour, which draws when the backbuffer is in present state, carries the view.
-            let self_present_safe =
-                running_under_wine() && PRESENT_ACCEPT_PATH.load(Ordering::SeqCst) != 2;
+            let self_present_safe = er_game_base::wine::running_under_wine()
+                && PRESENT_ACCEPT_PATH.load(Ordering::SeqCst) != 2;
             if !self_present_safe {
                 set_boot_view_pump_stop_reason(4);
                 append_autoload_debug(format_args!(
                     "boot-pump: swapchain hooked at pump+{found_ms}ms -- native/wrapped (wine={}, accept_path={}); handing off to the Present detour without self-presenting",
-                    running_under_wine(),
+                    er_game_base::wine::running_under_wine(),
                     PRESENT_ACCEPT_PATH.load(Ordering::SeqCst)
                 ));
                 return;

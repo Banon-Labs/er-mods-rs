@@ -32,8 +32,8 @@ const INPUTMGR_BITMAP_90_OFFSET: usize = 0x90;
 /// Edge bit written per event (`MENU_EVENT_PRESSED_BIT`).
 const MENU_EVENT_PRESSED_BIT: u8 = 1;
 
-/// DLUID (input-device manager) singleton RVA (`RuntimeGlobalRva::DluidInputManager`).
-const DLUID_SINGLETON_RVA: usize = 0x4864d48;
+/// DLUID (input-device manager) singleton RVA.
+const DLUID_SINGLETON_RVA: usize = er_game_base::rva::DLUID_SINGLETON_RVA;
 /// Input-active flag offset within DLUID (`DLUID_INPUT_ACTIVE_FLAG_OFFSET`).
 const DLUID_INPUT_ACTIVE_FLAG_OFFSET: usize = 0x88d;
 

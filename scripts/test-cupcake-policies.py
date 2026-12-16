@@ -918,6 +918,9 @@ def run_worktree_branches_signal_checks() -> None:
     build_other_repo_fixture()
     env = {k: v for k, v in os.environ.items()
            if k != "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE" and not k.startswith("GIT_")}
+    # The signal's 2.5 s reader timeout falls back to this checkout's listing alone, which a loaded
+    # pre-push hit once and reported as a missing block; these checks test the reader, not its speed.
+    env["CUPCAKE_WORKTREE_BRANCHES_TIMEOUT"] = "20"
 
     def signal(command: str, extra: dict[str, str] | None = None) -> str:
         result = starved_or_hung.run(
@@ -1220,6 +1223,22 @@ def guard_test_suite_cases() -> list[PolicyCase]:
         return []
     return [
         PolicyCase("allow-committed-guard-test-suite", f"python3 {GUARD_TEST_SUITE}", True),
+        # Refused for its `git status` and `git diff`: a `~` cd into the guard repo, then the
+        # suite by its relative path.
+        PolicyCase(
+            "allow-guard-test-suite-after-git-status-and-diff",
+            f"cd ~/.config/cupcake && git status --short && git diff --stat && timeout 28 "
+            f"python3 tests/{GUARD_TEST_SUITE.name} | tail -2",
+            True,
+        ),
+        # A diff that writes the suite keeps the refusal.
+        PolicyCase(
+            "deny-guard-test-suite-after-git-diff-output",
+            f"cd ~/.config/cupcake && git diff --output=tests/{GUARD_TEST_SUITE.name} && "
+            f"python3 tests/{GUARD_TEST_SUITE.name}",
+            False,
+            "python file write from Bash",
+        ),
         # The same file is scanned like any other script when the command could rewrite it.
         PolicyCase(
             "deny-guard-test-suite-beside-a-write-tool",
@@ -3876,6 +3895,36 @@ def main() -> int:
             "allow-gh-pr-edit-typed-title-after-a-heredoc-with-an-apostrophe",
             "cat > /tmp/x.md <<'EOF'\nThe shader didn't start off (it was `on`).\nEOF\n"
             "gh pr edit 421 --title 'fix(er-cel-shade): start with cel shading off'",
+            True,
+        ),
+        # no_gh_pr_merge_loop: a `gh pr merge` a shell loop retries never exits, so the task
+        # notification never fires; one merge, or one chained with its cleanup, is not a loop.
+        PolicyCase(
+            "deny-gh-pr-merge-retried-in-a-while-loop",
+            "while true; do for pr in 801 802; do gh pr merge $pr --merge || echo 'merge refused, "
+            "retrying'; done; sleep 60; done",
+            False,
+            "scripts/merge-when-ready.py",
+        ),
+        PolicyCase(
+            "deny-gh-pr-merge-loop-inside-bash-c",
+            "bash -c 'until gh pr merge 5 --merge; do sleep 60; done'",
+            False,
+            "blocked `gh pr merge` inside a shell loop",
+        ),
+        PolicyCase(
+            "allow-gh-pr-merge-after-a-wait-loop",
+            "until gh pr checks 5; do sleep 30; done; gh pr merge 5 --merge",
+            True,
+        ),
+        PolicyCase(
+            "allow-gh-pr-merge-chained-with-its-cleanup",
+            "gh pr merge 5 --merge && python3 scripts/after-merge-cleanup.py 5",
+            True,
+        ),
+        PolicyCase(
+            "allow-merge-when-ready-script",
+            "python3 scripts/merge-when-ready.py 801 802 --repo Banon-Labs/er-mods-rs",
             True,
         ),
         # The edit itself is the evidence here: no stopped operation, no Frida log, and the

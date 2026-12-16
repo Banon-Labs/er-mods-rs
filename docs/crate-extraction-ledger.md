@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 75 | 36,744 |
+| all ledgered source | 75 | 36,703 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -259,7 +259,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `continue_load/product_continue.rs` | 902 | product continue/load policy | D5 |
 | `continue_load/slot_resolution.rs` | 752 | product slot-resolution policy | D5 and R14 |
 | `gating.rs` | 9 | product re-export facade | D1 |
-| `gating/env_flags.rs` | 289 | product gate policy | D1 |
+| `gating/env_flags.rs` | 277 | product gate policy | D1 |
 | `gating/runtime_modes.rs` | 49 | product runtime-mode policy | D1 |
 | `gpu_frame_timing.rs` | 394 | product diagnostic | `STAY` |
 | `gpu_readback.rs` | 16 | product GPU-readback facade | R4-R5 |
@@ -287,10 +287,10 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `own_stepper.rs` | 9 | own-stepper facade | D5 |
 | `own_stepper/bootstrap_drive.rs` | 861 | product bootstrap-drive policy | D5 |
 | `own_stepper/load_steps.rs` | 775 | product load-step policy | D5 |
-| `present_overlay.rs` | 859 | product present mechanism | R3 |
+| `present_overlay.rs` | 834 | product present mechanism | R3 |
 | `save_picker.rs` | 3 | product save-picker compatibility shim | R17 |
 | `save_redirect.rs` | 9 | save-redirect facade | R32 |
-| `save_redirect/file_ops.rs` | 327 | save-file hook implementation | R32-R37 |
+| `save_redirect/file_ops.rs` | 323 | save-file hook implementation | R32-R37 |
 | `save_redirect/path_hooks.rs` | 2,771 | save source/path policy and redirect adapters | R32-R37 |
 | `startup_hooks.rs` | 92 | product startup root and arming facade | `STAY` |
 | `startup_hooks/diagnostics/layout_global_hooks.rs` | 364 | mixed title, quit, and product diagnostics | R11 and R22 |
@@ -341,7 +341,7 @@ R32 audits every remaining root save-redirect function after the pure planner, s
 | `save_redirect/path_hooks.rs:1614-1894` | **STAY** -- root Win32 detour callbacks | `save_redirect_createfilew_hook`, `save_redirect_copyfilew_hook`, `save_path_api_redirect`, `save_redirect_getattrw_hook`, `save_redirect_getattrexw_hook`, `save_redirect_findfirstw_hook` |
 | `save_redirect/path_hooks.rs:1929-1991` | **STAY** -- product integration tests | `vanilla_loads_only_sl2_and_never_a_seamless_co2`, `the_write_target_is_the_preferred_load_candidate`, `staging_covers_every_container_the_active_mode_can_ask_for`, `normalize_one_shot_bails_before_resolving_a_path_inside_a_detour` |
 | `save_redirect/file_ops.rs:22-232` | **STAY** -- root Win32/ntdll detour callbacks and logging | `save_redirect_shgetfolderpathw_hook`, `save_ntcreatefile_diag_hook`, `save_redirect_getdiskfreew_hook`, `save_redirect_ntqueryvolinfo_hook` |
-| `save_redirect/file_ops.rs:271-324` | **STAY** -- product loader resolution and hook lifecycle | `running_under_wine`, `module_proc`, `kernel32_proc`, `install_save_file_core_hooks`, `save_file_core_hooks_live`, `install_save_redirect_hooks` |
+| `save_redirect/file_ops.rs:249-318` | **STAY** -- product loader resolution and hook lifecycle (the Wine/Proton check moved to `er_game_base::wine::running_under_wine`) | `module_proc`, `kernel32_proc`, `install_save_file_core_hooks`, `save_file_core_hooks_live`, `install_save_redirect_hooks` |
 
 ## R1 proof
 

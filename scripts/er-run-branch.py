@@ -123,6 +123,14 @@ STAMP_BUDGET_SECONDS = 120.0
 # write in the watched directories, which is when a stamp can have appeared.
 STAMP_SLICE_SECONDS = 4.0
 EXIT_NO_STAMP = 5
+# How long a WEDGED reading must hold before the stamp-only close believes it. er_quickload writes
+# its `build git=` stamp at attach, inside the loader, so the stamp lands at the start of boot and
+# the health check that follows samples a booting game. Run br-20261214-004942-1287 showed what
+# boot can look like: er_quickload's DllMain logged at 16:49:47.50 and nothing more until
+# 16:50:06.70, a 19.2 s stall with the main thread in `D wait_for_response` and 0 CPU ticks in the
+# 3 s sample, so one sample read HUSK and the healthy game was left up (minutes later: 137 threads,
+# 658 ticks, running). A real wedge stays wedged for the whole window; a boot stall does not.
+STAMP_WEDGE_CONFIRM_SECONDS = 60.0
 
 
 # The cdylib that actually presses buttons. `--harness-drive` selects a phase table inside it, so
@@ -1415,11 +1423,36 @@ def reap_own_child(pid: int | None) -> None:
         pass
 
 
-def stamp_teardown(reason: str, module=None, own_child: int | None = None) -> tuple[bool, str]:
+def still_wedged(
+    module, prefix: str, confirm: float = STAMP_WEDGE_CONFIRM_SECONDS, clock=time.monotonic
+) -> bool:
+    """Whether the game reads WEDGED on every health sample for `confirm` seconds.
+
+    One sample is not enough here: the stamp lands during boot, and boot has stalls of tens of
+    seconds with zero CPU (see `STAMP_WEDGE_CONFIRM_SECONDS`). Any sample that is not wedged --
+    running, exited, gone -- ends the wait with False. Each `game_health` call spends its own
+    CPU sample window, so the loop needs no sleep of its own.
+    """
+    deadline = clock() + confirm
+    while True:
+        if not module.wedged_and_walkable(module.game_health(prefix)):
+            return False
+        if clock() >= deadline:
+            return True
+
+
+def stamp_teardown(
+    reason: str,
+    module=None,
+    own_child: int | None = None,
+    confirm: float = STAMP_WEDGE_CONFIRM_SECONDS,
+    clock=time.monotonic,
+) -> tuple[bool, str]:
     """Close the game the way `er-teardown.py --reason=<reason>` would. Returns (closed, detail).
 
     It keeps that script's one refusal: a WEDGED game whose threads were never walked is left up,
-    because killing it destroys the only evidence that names the deadlock.
+    because killing it destroys the only evidence that names the deadlock. WEDGED here means
+    wedged for `confirm` seconds straight (`still_wedged`), not on one sample taken during boot.
 
     "Closed" is judged by `er-teardown.survivors`, which waits on each process's exit, not by
     `survey`, which also lists exited processes nobody has reaped. Counting those failed both
@@ -1428,9 +1461,10 @@ def stamp_teardown(reason: str, module=None, own_child: int | None = None) -> tu
     """
     module = module or _teardown_module()
     prefix = module.DEFAULT_PREFIX
-    if module.wedged_and_walkable(module.game_health(prefix)) and module.recent_walk_report() is None:
+    if module.recent_walk_report() is None and still_wedged(module, prefix, confirm, clock):
         return False, (
-            "the game is WEDGED and its threads were never walked, so er-teardown refuses to kill "
+            f"the game stayed WEDGED for {confirm:.0f}s and its threads were never walked, so "
+            "er-teardown refuses to kill "
             "it; walk it with scripts/er-frida-stall-walk.py, then run "
             f"scripts/er-teardown.py --reason={reason}"
         )
@@ -2144,11 +2178,16 @@ def selftest() -> int:
     class FakeTeardown:
         DEFAULT_PREFIX = "/prefix"
 
-        def __init__(self, wedged: bool) -> None:
+        def __init__(self, wedged: bool, readings: list[str] | None = None) -> None:
             self.wedged = wedged
+            self.readings = list(readings or [])
+            self.samples = 0
             self.reasons: list[str] = []
 
         def game_health(self, _prefix):
+            self.samples += 1
+            if self.readings:
+                return self.readings.pop(0)
             return "husk" if self.wedged else "ok"
 
         def wedged_and_walkable(self, health):
@@ -2167,9 +2206,27 @@ def selftest() -> int:
     fake = FakeTeardown(wedged=False)
     closed, _detail = stamp_teardown("stamped-br-x", fake)
     check(closed and fake.reasons == ["stamped-br-x"], "the close goes through er-teardown with reason stamped-<run-id>")
+    # Each fake health sample advances this clock by er-teardown's real 3 s CPU window.
+    def sample_clock(fake_td: FakeTeardown):
+        return lambda: 3.0 * fake_td.samples
+
     fake = FakeTeardown(wedged=True)
-    closed, _detail = stamp_teardown("stamped-br-x", fake)
-    check(not closed and fake.reasons == [], "an unwalked WEDGED game is left up, as er-teardown would")
+    closed, detail = stamp_teardown("stamped-br-x", fake, clock=sample_clock(fake))
+    check(
+        not closed and fake.reasons == [] and fake.samples > 1 and "stayed WEDGED for 60s" in detail,
+        "an unwalked game WEDGED on every sample for the whole confirm window is left up, as "
+        f"er-teardown would ({fake.samples} samples: {detail})",
+    )
+    # Run br-20261214-004942-1287: the stamp landed during a 19.2 s boot stall (main thread in
+    # `D wait_for_response`, 0 ticks per 3 s sample), and the one sample taken then read HUSK and
+    # left a healthy game up. Seven husk samples (~21 s), then the game runs: it must be closed.
+    fake = FakeTeardown(wedged=False, readings=["husk"] * 7)
+    closed, detail = stamp_teardown("stamped-br-x", fake, clock=sample_clock(fake))
+    check(
+        closed and fake.reasons == ["stamped-br-x"] and fake.samples == 8,
+        "a game that reads WEDGED only during a boot stall is closed once a sample sees it run "
+        f"({fake.samples} samples: {detail})",
+    )
 
     # A false "1 prefix process(es) survived" on a stamp-only close, reproduced with a real launcher
     # child: this interpreter run under the name `me3`, spawned by this

@@ -127,14 +127,6 @@ pub unsafe fn restore_row_records(reason: &str) -> bool {
 static ROW_RECORDS_RESTORED: AtomicUsize = AtomicUsize::new(0);
 static ROW_RECORDS_RESTORE_DEFERRED: AtomicUsize = AtomicUsize::new(0);
 
-/// How many restores have run, and how many were deferred.
-pub fn row_records_restore_counts() -> (usize, usize) {
-    (
-        ROW_RECORDS_RESTORED.load(Ordering::SeqCst),
-        ROW_RECORDS_RESTORE_DEFERRED.load(Ordering::SeqCst),
-    )
-}
-
 /// The character serializer (2.7.2.0 rva; 1.16.2 `FUN_14067dc00`), the one function that turns
 /// the live `CS::ProfileSummary` into save bytes.
 const SAVE_SERIALIZE_CHAR_RVA: u32 = 0x67ef00;
@@ -183,11 +175,6 @@ unsafe extern "system" fn save_serialize_row_guard_hook(
     // these four registers.
     let next: er_hook::UnionFn = unsafe { std::mem::transmute(orig) };
     unsafe { next(a, b, c, d) }
-}
-
-/// How many saves were made to write the game's own records rather than the picker's rows.
-pub fn save_serialize_row_guard_restores() -> usize {
-    SERIALIZE_GUARD_RESTORES.load(Ordering::SeqCst)
 }
 
 /// Install the serializer guard. Idempotent, and pass-through whenever nothing is staged.
