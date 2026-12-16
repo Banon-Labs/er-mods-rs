@@ -316,6 +316,148 @@ fn normalize_env_save_file_to_known_steam_id(path: &Path, steam_id: u64, reason:
 /// One-shot latch for the "no configured save file" log line.
 pub(crate) static SAVE_STEAM_ID_NORMALIZE_NO_SOURCE_LOGGED: AtomicUsize = AtomicUsize::new(0);
 
+std::thread_local! {
+    /// How many [`DetourDepth`] tokens this thread holds: this crate's own view of the Win32
+    /// detour depth `er_save_redirect::SaveDetourDepth` counts, which that crate keeps private.
+    static WIN32_DETOUR_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The [`WIN32_DETOUR_DEPTH`] at which this thread entered the body of the OUTERMOST
+    /// save-redirect detour entry (the one that passed its `is_reentrant()` check), or `None`.
+    static OUTERMOST_DETOUR_BODY_DEPTH: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `SaveDetourDepth` plus this crate's count of it, so [`stage_disk_io_allowed`] can tell the
+/// outermost detour body from an entry nested under it. Every Win32 save detour and every helper
+/// that takes its own token in this file takes it through here.
+pub(super) struct DetourDepth {
+    inner: SaveDetourDepth,
+}
+
+impl DetourDepth {
+    pub(super) fn enter() -> Self {
+        let inner = SaveDetourDepth::enter();
+        let _ = WIN32_DETOUR_DEPTH.try_with(|cell| cell.set(cell.get().saturating_add(1)));
+        Self { inner }
+    }
+
+    pub(super) fn is_reentrant(&self) -> bool {
+        self.inner.is_reentrant()
+    }
+}
+
+impl Drop for DetourDepth {
+    fn drop(&mut self) {
+        let _ = WIN32_DETOUR_DEPTH.try_with(|cell| cell.set(cell.get().saturating_sub(1)));
+    }
+}
+
+/// RAII mark of the outermost save-redirect detour body on this thread.
+///
+/// The staging helper does disk I/O on the detour's behalf, and it is only ever called from detour
+/// bodies: `observe_steam_id64_from_save_path` and `save_redirect_path` run after
+/// the detour took its `SaveDetourDepth`/`SaveNtCreateDetourGuard` token. Its old check,
+/// `save_detour_disk_io_allowed()`, is true only at depth 0, so it refused in every one of those
+/// bodies and a configured save was never staged from a detour. Once `DllMain` stopped asking
+/// SteamAPI for the account, it stopped staging too, and nothing staged at all: 24 of 24 `/mnt/net`
+/// runs that log "SteamAPI not asked" carry no staging line, and run br-20261214-004942-1287's
+/// telemetry reads `direct_stage_done_steam_id64 = 0`, `containers_written = 0` with a stale
+/// 28967888-byte container being opened.
+///
+/// The outer entry is the right place: it holds the depth token, so every open the stage makes
+/// re-enters as a nested entry and passes straight through (the recursion `reentry.rs` guards
+/// against cannot start), and it runs before the game's open is redirected. The normalize one-shot
+/// keeps the depth-0 check: it is refused in detours on main too, and opening it would start
+/// in-place writes to the default-user save.
+///
+/// Wherever an access to the stage tree first names the account (an open, an attribute query or an
+/// enumeration under `EldenRing\<steamid>`), the stage runs before that access goes through.
+///
+/// The mark records the depth it was taken at, and the permit holds only at exactly that depth: a
+/// [`DetourDepth`] taken under it (an entry nested inside the body) is refused.
+pub(super) struct OutermostDetourBody {
+    previous: Option<usize>,
+}
+
+impl OutermostDetourBody {
+    pub(super) fn enter() -> Self {
+        let depth = WIN32_DETOUR_DEPTH.try_with(std::cell::Cell::get).ok();
+        let previous = OUTERMOST_DETOUR_BODY_DEPTH
+            .try_with(|cell| cell.replace(depth))
+            .unwrap_or(None);
+        Self { previous }
+    }
+}
+
+impl Drop for OutermostDetourBody {
+    fn drop(&mut self) {
+        let previous = self.previous;
+        let _ = OUTERMOST_DETOUR_BODY_DEPTH.try_with(|cell| cell.set(previous));
+    }
+}
+
+/// Set once the stage root's case directories have been attempted.
+static DIRECT_STAGE_CASE_DIRS_ATTEMPTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Create the direct-file stage root's `eldenring`/`EldenRing` directories before the game is told
+/// the root, which `DllMain` no longer does because the root may be on a network share.
+///
+/// Called by the `SHGetFolderPathW(CSIDL_APPDATA)` detour before it returns the staged root. That
+/// detour takes no depth token and none of our detours call `SHGetFolderPathW`, so it runs at
+/// depth 0. One attempt per process: a dead share must not stall every later call. A failure is
+/// logged; the stage pass creates the account directories again and reports its own failure.
+pub(super) fn ensure_direct_stage_case_dirs() {
+    if on_dll_attach_thread() || !save_detour_disk_io_allowed() {
+        return;
+    }
+    let Some(root) = SAVE_DIRECT_STAGE_ROOT.get() else {
+        return;
+    };
+    if DIRECT_STAGE_CASE_DIRS_ATTEMPTED.swap(1, Ordering::SeqCst) != 0 {
+        return;
+    }
+    // Our own paths: the nested file detours pass them through unredirected.
+    let _own_io = DetourDepth::enter();
+    for dir in direct_stage_case_dirs(root) {
+        if let Err(err) = fs::create_dir_all(&dir) {
+            append_autoload_debug(format_args!(
+                "save-override: could not create stage directory '{}': {err} (not retried)",
+                dir.display()
+            ));
+        }
+    }
+}
+
+/// Whether the staging helper may touch the disk here: outside every detour, or in the
+/// outermost detour body ([`OutermostDetourBody`]) and not in an entry nested under it. Never on
+/// the `DllMain` thread, which holds the loader lock and must not block on a network share.
+fn stage_disk_io_allowed() -> bool {
+    if on_dll_attach_thread() {
+        return false;
+    }
+    if save_detour_disk_io_allowed() {
+        return true;
+    }
+    let mark = OUTERMOST_DETOUR_BODY_DEPTH
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten();
+    let depth = WIN32_DETOUR_DEPTH.try_with(std::cell::Cell::get).ok();
+    mark.is_some() && mark == depth
+}
+
+/// The stage's own depth token, taken only when no detour already holds one on this thread.
+///
+/// Inside an outermost detour body the detour's token already makes every open the stage makes
+/// re-enter as a nested, pass-through entry at depth 2, the steady state `reentry.rs` documents.
+/// A second token there would put those opens at depth 3, which the
+/// `oracle_save_redirect_createfilew_max_depth` alarm (and the crash handler's stack-exhaustion
+/// hint) reads as a lost pass-through decision. Outside every detour (the picker's re-pick on the
+/// game-task thread, the `SHGetFolderPathW` detour) the token is what keeps the stage's own paths
+/// from being redirected.
+fn own_stage_io_token() -> Option<DetourDepth> {
+    save_detour_disk_io_allowed().then(DetourDepth::enter)
+}
+
 pub(crate) fn normalize_env_save_file_to_active_steam_id_once(base: usize, reason: &str) {
     if SAVE_STEAM_ID_ENV_NORMALIZE_DONE.load(Ordering::SeqCst) != 0
         || OBSERVED_ACTIVE_STEAM_ID64.load(Ordering::SeqCst) == 0
@@ -853,7 +995,57 @@ fn validated_default_save_file(path: PathBuf, source_label: &str) -> Option<Path
 
 fn validated_configured_save_file() -> Option<PathBuf> {
     // Staged, never written in place -- read-only is valid, so no writability check here.
-    validated_save_file_path(env_save_file_path()?)
+    let path = env_save_file_path()?;
+    // The game's own `%APPDATA%` save (written in place, local disk) keeps the full read.
+    if save_file_writeback_allowed(&path) {
+        return validated_save_file_path(path);
+    }
+    validated_save_file_metadata(path)
+}
+
+/// The configured save checked from its metadata alone: it exists, is a file, and is exactly
+/// [`SAVE_OVERRIDE_EXPECTED_BYTES`] long. No byte of it is read.
+///
+/// This runs in `DllMain` under the loader lock, and the configured save can sit on a network
+/// share. The full check (`er_save_redirect::validate_save_file_path`) read all 28 MB and parsed
+/// the BND4 table there: ~270 ms on every run from the `/mnt/net` CIFS share against ~10 ms for a
+/// local save (168 and 68 runs under `~/.cache/er-me3-runs`), and 19.2 s in run
+/// br-20261214-004942-1287, whose log is silent from the AssertWrapper hook (+63ms) to the next
+/// save-override line (+19258ms) while the main thread sat in D state at CIFS `wait_for_response`.
+///
+/// The cost: a right-sized file that is not a readable BND4 container is accepted here instead of
+/// arming the picker at boot; whether a later load failure puts the picker up for it
+/// (`offer_missing_save_picker` callers) is unmeasured. A stat on an unresponsive share still
+/// blocks; it is one round trip instead of a full read.
+fn validated_save_file_metadata(path: PathBuf) -> Option<PathBuf> {
+    use er_save_redirect::SaveSourceRejection;
+    let verdict = match fs::metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(SaveSourceRejection::MissingOrNotFile)
+        }
+        Err(err) => Err(SaveSourceRejection::Inaccessible {
+            raw_os_error: err.raw_os_error(),
+        }),
+        Ok(meta) if !meta.is_file() => Err(SaveSourceRejection::MissingOrNotFile),
+        Ok(meta) if meta.len() != SAVE_OVERRIDE_EXPECTED_BYTES => {
+            Err(SaveSourceRejection::WrongSize {
+                len: meta.len(),
+                expected: SAVE_OVERRIDE_EXPECTED_BYTES,
+            })
+        }
+        Ok(_) => Ok(()),
+    };
+    match verdict {
+        Ok(()) => Some(path),
+        Err(err) => {
+            append_autoload_debug(format_args!(
+                "save-override: REJECTED save source '{}' -- {}",
+                path.display(),
+                err.describe()
+            ));
+            None
+        }
+    }
 }
 
 fn configured_active_steam_id64_env() -> Option<u64> {
@@ -1300,8 +1492,14 @@ fn activate_save_redirect_source(
             stage_root,
             root_wide,
         } => {
-            for dir in direct_stage_case_dirs(&stage_root) {
-                let _ = std::fs::create_dir_all(dir);
+            // Not under the loader lock: the stage root sits beside the source, which may be on a
+            // network share. From `DllMain` the game's first `SHGetFolderPathW(CSIDL_APPDATA)`, the
+            // call that hands it this root, creates them (`ensure_direct_stage_case_dirs`).
+            let in_dll_attach = on_dll_attach_thread();
+            if !in_dll_attach {
+                for dir in direct_stage_case_dirs(&stage_root) {
+                    let _ = std::fs::create_dir_all(dir);
+                }
             }
             // UTF-8 Lossy: log-only decode of configured source/stage paths for probe confirmation.
             let shown = file.display().to_string();
@@ -1314,14 +1512,20 @@ fn activate_save_redirect_source(
             SAVE_REDIRECT_MODE.store(SAVE_REDIRECT_MODE_DIRECT_FILE, Ordering::SeqCst);
             if let Some((steam_id, reason)) = explicit_steam_id {
                 OBSERVED_ACTIVE_STEAM_ID64.store(steam_id, Ordering::SeqCst);
-                normalize_env_save_file_to_known_steam_id(&configured_file, steam_id, reason);
-                SAVE_STEAM_ID_ENV_NORMALIZE_DONE.store(1, Ordering::SeqCst);
-                ensure_direct_stage_for_steam_id(steam_id);
+                // From `DllMain` the source is not read: the normalize one-shot and the stage run
+                // on the game's first save-path open naming this account, off the loader lock.
+                if !in_dll_attach {
+                    normalize_env_save_file_to_known_steam_id(&configured_file, steam_id, reason);
+                    SAVE_STEAM_ID_ENV_NORMALIZE_DONE.store(1, Ordering::SeqCst);
+                    ensure_direct_stage_for_steam_id(steam_id);
+                }
             }
             // From `DllMain` only the env override can name the account (see `DLL_ATTACH_THREAD_ID`);
             // otherwise the save detours learn it from the game's first save-path open and stage
             // before redirecting that open (`observe_steam_id64_from_save_path`).
-            let staging = if explicit_steam_id.is_some() {
+            let staging = if in_dll_attach {
+                "staging waits for the game's first save-path open, off the loader lock"
+            } else if explicit_steam_id.is_some() {
                 "staged now"
             } else {
                 "account not known yet, so staging waits for the first save-path open to name it"
@@ -1631,8 +1835,33 @@ fn remove_file_for_overwrite(path: &Path) -> std::io::Result<()> {
 /// Read the configured source once and stamp the active account's SteamID into it.
 ///
 /// One read per staging pass; the same bytes go to every container name.
-fn read_normalized_save_for_stage(source: &Path, steam_id: u64) -> std::io::Result<Vec<u8>> {
-    let mut bytes = std::fs::read(source)?;
+///
+/// The bytes are validated here: `DllMain` checks the configured source from its metadata only
+/// (`validated_save_file_metadata`), so the size and BND4 checks of
+/// `er_save_redirect::validate_save_file_path` run on the bytes this pass reads anyway. A failed
+/// open is `Inaccessible` (or `MissingOrNotFile`) and a failed read of an opened file is
+/// `Unreadable`, the same split as that function's stat-then-read.
+fn read_normalized_save_for_stage(
+    source: &Path,
+    steam_id: u64,
+) -> Result<Vec<u8>, er_save_redirect::SaveSourceRejection> {
+    use er_save_redirect::SaveSourceRejection;
+    use std::io::Read as _;
+    let mut file = fs::File::open(source).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            SaveSourceRejection::MissingOrNotFile
+        } else {
+            SaveSourceRejection::Inaccessible {
+                raw_os_error: err.raw_os_error(),
+            }
+        }
+    })?;
+    let mut bytes = Vec::with_capacity(SAVE_OVERRIDE_EXPECTED_BYTES as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|err| SaveSourceRejection::Unreadable {
+            raw_os_error: err.raw_os_error(),
+        })?;
+    validate_staged_source_bytes(&bytes)?;
     match er_save_loader::bnd4::normalize_steam_id_in_place(&mut bytes, steam_id) {
         Ok(report) if report.changed() => append_autoload_debug(format_args!(
             "save-override: direct-file staging normalized private copy source='{}' steam_id={steam_id} char_patched={} user_data10_patched={} md5_rewritten={}",
@@ -1650,6 +1879,19 @@ fn read_normalized_save_for_stage(source: &Path, steam_id: u64) -> std::io::Resu
     Ok(bytes)
 }
 
+/// Exactly [`SAVE_OVERRIDE_EXPECTED_BYTES`] long and a structurally readable BND4 container.
+fn validate_staged_source_bytes(bytes: &[u8]) -> Result<(), er_save_redirect::SaveSourceRejection> {
+    use er_save_redirect::SaveSourceRejection;
+    if bytes.len() as u64 != SAVE_OVERRIDE_EXPECTED_BYTES {
+        return Err(SaveSourceRejection::WrongSize {
+            len: bytes.len() as u64,
+            expected: SAVE_OVERRIDE_EXPECTED_BYTES,
+        });
+    }
+    er_save_loader::bnd4::parse_entries(bytes).map_err(|_| SaveSourceRejection::NotBnd4)?;
+    Ok(())
+}
+
 fn write_staged_save(bytes: &[u8], target: &Path) -> std::io::Result<u64> {
     remove_file_for_overwrite(target)?;
     std::fs::write(target, bytes)?;
@@ -1657,10 +1899,69 @@ fn write_staged_save(bytes: &[u8], target: &Path) -> std::io::Result<u64> {
     Ok(bytes.len() as u64)
 }
 
+/// The SteamID64 whose boot stage failed, or 0. One attempt per account: a dead or read-only share
+/// would otherwise stall every later save-path open on the same doomed read.
+static SAVE_DIRECT_BOOT_STAGE_FAILED_STEAM_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Signalled by `release_stage_in_progress` each time a staging pass gives up the latch.
+static STAGE_RELEASED: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+
+/// Hard cap on one wait for a stage in flight. Run br-20261214-004942-1287 measured a 19.2 s read
+/// of the configured save from the network share, so a real stage fits; past the cap the open goes
+/// on rather than hang the game thread on a share that stopped answering.
+const STAGE_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Give up the staging latch and wake every open waiting on it.
+///
+/// The store happens before the mutex is taken, so a waiter either sees the latch clear when it
+/// checks under the mutex, or is already parked when the notify arrives.
+fn release_stage_in_progress() {
+    SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.store(0, Ordering::SeqCst);
+    let (lock, released) = &STAGE_RELEASED;
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    released.notify_all();
+}
+
+/// Block until no staging pass holds `SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID`, for at most
+/// `STAGE_WAIT_CAP`.
+///
+/// The caller is an outermost detour body about to let the game read the stage tree, so it waits
+/// rather than reading a missing or half-written container. Every exit of
+/// `stage_save_source_into_root` releases the latch through `release_stage_in_progress` (directly
+/// or through `stage_failed`), and the thread that holds it never waits here: its own opens
+/// re-enter as nested detour entries, which `stage_disk_io_allowed` refuses before they reach this.
+fn wait_for_stage_in_flight() {
+    let (lock, released) = &STAGE_RELEASED;
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_guard, waited) = released
+        .wait_timeout_while(guard, STAGE_WAIT_CAP, |_| {
+            SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.load(Ordering::SeqCst) != 0
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if waited.timed_out() {
+        append_autoload_debug(format_args!(
+            "save-override: a staging pass held the stage tree past {}s; this open goes on without it",
+            STAGE_WAIT_CAP.as_secs()
+        ));
+    }
+}
+
 fn ensure_direct_stage_for_steam_id(steam_id: u64) {
     // Staging opens files that re-enter the calling detour; the in-progress latch below only
-    // catches the same id. Refuse from a nested context; the outer entry stages.
-    if !save_detour_disk_io_allowed() {
+    // catches the same id. Refuse from a nested context and from `DllMain`; the outer detour
+    // entry stages (`stage_disk_io_allowed`).
+    if !stage_disk_io_allowed() {
+        return;
+    }
+    // Any pass in flight, the boot stage or a re-pick restage (which holds the same latch while it
+    // deletes and rewrites the containers), finishes before this open goes on to read the tree.
+    wait_for_stage_in_flight();
+    if SAVE_DIRECT_BOOT_STAGE_FAILED_STEAM_ID.load(Ordering::SeqCst) == steam_id {
         return;
     }
     // A pick owns the staged tree once it restages it; `SAVE_DIRECT_SOURCE_FILE` still holds the
@@ -1691,6 +1992,16 @@ fn ensure_direct_stage_for_steam_id(steam_id: u64) {
         return;
     }
     if !claim_stage_in_progress(steam_id) {
+        // Another thread claimed it between the wait above and here.
+        wait_for_stage_in_flight();
+        return;
+    }
+    // A pass that finished between the done-check above and the claim must not be repeated: the
+    // game may already hold the container it wrote.
+    if SAVE_DIRECT_STAGE_DONE_STEAM_ID.load(Ordering::SeqCst) == steam_id
+        || SAVE_DIRECT_BOOT_STAGE_FAILED_STEAM_ID.load(Ordering::SeqCst) == steam_id
+    {
+        release_stage_in_progress();
         return;
     }
     let hit = SAVE_DIRECT_STAGE_DIAG_HITS.fetch_add(1, Ordering::SeqCst);
@@ -1701,7 +2012,37 @@ fn ensure_direct_stage_for_steam_id(steam_id: u64) {
             root.display()
         ));
     }
+    // A failure latches `SAVE_DIRECT_BOOT_STAGE_FAILED_STEAM_ID` before it releases the in-progress
+    // flag (`stage_failed`), so no waiter or later open retries it.
     stage_save_source_into_root(source, root, steam_id);
+}
+
+/// End a failed staging pass: for the boot-time configured source, latch the failure, clear what an
+/// earlier run left in the stage tree and arm the missing-save picker; then release the latch.
+///
+/// The redirect cannot be withdrawn here: the game was handed the stage root by
+/// `SHGetFolderPathW` before it built the path that triggered this stage. So the tree is emptied of
+/// containers (the title then boots against no save, as it did when the boot check refused the save)
+/// rather than left serving a stale copy, and a pick restages into it
+/// (`restage_picked_save_over_active_stage`).
+fn stage_failed(source: &Path, steam_id: u64, stage_dirs: &[PathBuf]) -> bool {
+    let boot_source = SAVE_STAGE_OWNED_BY_PICK.load(Ordering::SeqCst) == 0
+        && SAVE_DIRECT_SOURCE_FILE.get().map(PathBuf::as_path) == Some(source);
+    if boot_source {
+        SAVE_DIRECT_BOOT_STAGE_FAILED_STEAM_ID.store(steam_id, Ordering::SeqCst);
+        // No container names: every save artifact in the directory counts as stale.
+        for dir in stage_dirs {
+            remove_stale_staged_saves(dir, source, &[]);
+        }
+        let armed = arm_missing_save_picker_after_boot(
+            er_save_picker_core::reason::MissingSaveReason::BootNoUsableSave,
+        );
+        append_autoload_debug(format_args!(
+            "save-override: the configured save could not be staged for SteamID64 {steam_id}; no later save open retries it, the stage tree holds no container, missing-save picker armed_by_this_call={armed}"
+        ));
+    }
+    release_stage_in_progress();
+    false
 }
 
 /// Take the staging lock for `steam_id`, or report that somebody else has it.
@@ -1735,8 +2076,9 @@ fn claim_stage_in_progress(steam_id: u64) -> bool {
 fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> bool {
     // Every path here is one we computed and must not be redirected. The picker completes on the
     // game-task thread at depth 0, so without this token its stage read was rewritten into the
-    // stage prefix and failed `Path not found` (2026-09-13).
-    let _own_io = SaveDetourDepth::enter();
+    // stage prefix and failed `Path not found` (2026-09-13). Inside a detour body the detour's own
+    // token already does this (`own_stage_io_token`).
+    let _own_io = own_stage_io_token();
     // Stage under every container name: at DllMain+~190ms, before me3 loads `ersc.dll`, the
     // Seamless latch still reads vanilla (2026-08-11: staged `.sl2`, runtime asked for `.co2`).
     // `.sl2` and `.co2` are the same 28 MB BND4 container, so the name is byte-safe.
@@ -1750,8 +2092,13 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
                 "save-override: direct-file stage failed creating '{}': {err}",
                 dir.display()
             ));
-            SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.store(0, Ordering::SeqCst);
-            return false;
+            er_save_picker_core::reason::record_reason_detail(format!(
+                "The staging folder '{}' could not be created: {err}.",
+                dir.display()
+            ));
+            // Both case spellings are swept: the other one may exist and hold an old container.
+            // A directory that cannot be read is skipped by the sweep.
+            return stage_failed(source, steam_id, &stage_dirs);
         }
     }
     // Under Wine the two case spellings resolve to one directory.
@@ -1759,17 +2106,18 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
 
     let bytes = match read_normalized_save_for_stage(source, steam_id) {
         Ok(bytes) => bytes,
-        Err(err) => {
+        Err(rejection) => {
             // Recorded for the picker's banner.
             er_save_picker_core::reason::record_reason_detail(format!(
-                "The file could not be read: {err}."
+                "The file could not be used: {}.",
+                rejection.describe()
             ));
             append_autoload_debug(format_args!(
-                "save-override: direct-file stage could NOT read the configured source '{}' for SteamID64 {steam_id}: {err} -- nothing was staged; the runtime will open whatever is already in the staged tree",
-                source.display()
+                "save-override: REJECTED save source '{}' at the staging read for SteamID64 {steam_id} -- {} -- nothing was staged",
+                source.display(),
+                rejection.describe()
             ));
-            SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.store(0, Ordering::SeqCst);
-            return false;
+            return stage_failed(source, steam_id, &stage_dirs);
         }
     };
     let container_names = staged_save_container_names();
@@ -1788,14 +2136,16 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
                     staged.push(target);
                 }
                 Err(err) => {
-                    // The done-latch stays unset so a later save-path observation retries.
                     append_autoload_debug(format_args!(
-                        "save-override: direct-file stage copy FAILED for SteamID64 {steam_id}: '{}' -> '{}': {err} -- the runtime may open a container that is NOT the configured save",
+                        "save-override: direct-file stage copy FAILED for SteamID64 {steam_id}: '{}' -> '{}': {err}",
                         source.display(),
                         target.display()
                     ));
-                    SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.store(0, Ordering::SeqCst);
-                    return false;
+                    er_save_picker_core::reason::record_reason_detail(format!(
+                        "The staged copy '{}' could not be written: {err}.",
+                        target.display()
+                    ));
+                    return stage_failed(source, steam_id, &stage_dirs);
                 }
             }
         }
@@ -1815,7 +2165,7 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
         SAVE_DIRECT_STAGE_STALE_REMOVED.load(Ordering::SeqCst),
         SAVE_DIRECT_STAGE_STALE_REMOVE_FAILED.load(Ordering::SeqCst)
     ));
-    SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.store(0, Ordering::SeqCst);
+    release_stage_in_progress();
     true
 }
 
@@ -1944,7 +2294,7 @@ pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
     // the original API untouched (doing the work again recursed 510 frames on 2026-07-30).
     // `SAVE_CREATEFILEW_CALLS` counts nested entries too.
     let calls = SAVE_CREATEFILEW_CALLS.fetch_add(1, Ordering::SeqCst);
-    let depth = SaveDetourDepth::enter();
+    let depth = DetourDepth::enter();
     if depth.is_reentrant() {
         return unsafe {
             call(
@@ -1958,6 +2308,8 @@ pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
             )
         };
     }
+    // The outermost entry stages the account it observes before redirecting this open.
+    let _outermost = OutermostDetourBody::enter();
     let len = unsafe { wide_len(lp_file_name) };
     if len != 0 {
         let path = unsafe { std::slice::from_raw_parts(lp_file_name, len) };
@@ -2083,10 +2435,11 @@ pub(super) unsafe extern "system" fn save_redirect_copyfilew_hook(
     let orig = SAVE_REDIRECT_ORIG_COPYFILEW.load(Ordering::SeqCst);
     let call: CopyFileWFn = unsafe { std::mem::transmute::<usize, CopyFileWFn>(orig) };
     // Re-entrancy (see `reentry.rs`): nested entries pass straight through.
-    let depth = SaveDetourDepth::enter();
+    let depth = DetourDepth::enter();
     if depth.is_reentrant() {
         return unsafe { call(existing, new_file, fail_if_exists) };
     }
+    let _outermost = OutermostDetourBody::enter();
     let existing_red = {
         let len = unsafe { wide_len(existing) };
         (len != 0)
@@ -2167,10 +2520,11 @@ pub(super) unsafe extern "system" fn save_redirect_getattrw_hook(lp_file_name: *
     let call: unsafe extern "system" fn(*const u16) -> u32 =
         unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(*const u16) -> u32>(orig) };
     // Re-entrancy (see `reentry.rs`): the redirect decision opens files in this detour family.
-    let depth = SaveDetourDepth::enter();
+    let depth = DetourDepth::enter();
     let len = unsafe { wide_len(lp_file_name) };
     if len != 0 && !depth.is_reentrant() {
         let path = unsafe { std::slice::from_raw_parts(lp_file_name, len) };
+        let _outermost = OutermostDetourBody::enter();
         if let Some(red) = save_path_api_redirect("GetFileAttributesW", path) {
             return unsafe { call(red.as_ptr()) };
         }
@@ -2191,10 +2545,11 @@ pub(super) unsafe extern "system" fn save_redirect_getattrexw_hook(
         )
     };
     // RE-ENTRANCY (see `reentry.rs`): same hazard as `GetFileAttributesW` above.
-    let depth = SaveDetourDepth::enter();
+    let depth = DetourDepth::enter();
     let len = unsafe { wide_len(lp_file_name) };
     if len != 0 && !depth.is_reentrant() {
         let path = unsafe { std::slice::from_raw_parts(lp_file_name, len) };
+        let _outermost = OutermostDetourBody::enter();
         if let Some(red) = save_path_api_redirect("GetFileAttributesExW", path) {
             return unsafe { call(red.as_ptr(), info_level, info) };
         }
@@ -2214,10 +2569,11 @@ pub(super) unsafe extern "system" fn save_redirect_findfirstw_hook(
         )
     };
     // RE-ENTRANCY (see `reentry.rs`): same hazard as `GetFileAttributesW` above.
-    let depth = SaveDetourDepth::enter();
+    let depth = DetourDepth::enter();
     let len = unsafe { wide_len(lp_file_name) };
     if len != 0 && !depth.is_reentrant() {
         let path = unsafe { std::slice::from_raw_parts(lp_file_name, len) };
+        let _outermost = OutermostDetourBody::enter();
         if let Some(red) = save_path_api_redirect("FindFirstFileW", path) {
             return unsafe { call(red.as_ptr(), find_data) };
         }
@@ -2287,6 +2643,94 @@ mod save_container_mode_lock_tests {
 #[cfg(test)]
 mod save_redirect_product_reentry_tests {
     use super::*;
+
+    /// The stage may run outside every detour and in the outermost detour body, never in a nested
+    /// entry. Before the permit existed it was refused in every detour body, so no configured save
+    /// was staged from one.
+    #[test]
+    fn stage_io_runs_in_the_outermost_detour_body_and_nowhere_nested() {
+        assert!(stage_disk_io_allowed(), "refused outside every detour");
+        {
+            let _outer = DetourDepth::enter();
+            assert!(
+                !stage_disk_io_allowed(),
+                "allowed inside a detour token with no outermost-body mark"
+            );
+            let _body = OutermostDetourBody::enter();
+            assert!(
+                stage_disk_io_allowed(),
+                "refused in the outermost detour body, where the stage must run"
+            );
+            {
+                let nested = DetourDepth::enter();
+                assert!(
+                    nested.is_reentrant(),
+                    "an entry under the body is not nested"
+                );
+                assert!(
+                    !stage_disk_io_allowed(),
+                    "allowed in an entry nested under the outermost body"
+                );
+            }
+            assert!(
+                stage_disk_io_allowed(),
+                "the outermost body lost its permit after a nested entry returned"
+            );
+        }
+        assert!(
+            stage_disk_io_allowed(),
+            "the outermost mark leaked past its scope"
+        );
+        let token = DetourDepth::enter();
+        assert!(
+            !stage_disk_io_allowed(),
+            "the outermost mark leaked into a later detour on this thread"
+        );
+        drop(token);
+    }
+
+    /// The stage's own opens inside a detour body sit at depth 2, the steady state, not 3: a
+    /// second token there would trip the max-depth alarm on every healthy stage.
+    #[test]
+    fn stage_takes_no_second_token_inside_a_detour_body() {
+        assert!(
+            own_stage_io_token().is_some(),
+            "no token outside every detour"
+        );
+        let _outer = DetourDepth::enter();
+        let _body = OutermostDetourBody::enter();
+        assert!(
+            own_stage_io_token().is_none(),
+            "a second token inside the detour body would put the stage's opens at depth 3"
+        );
+    }
+
+    /// A failed open is told apart from a failed read, and the bytes are validated before staging.
+    #[test]
+    fn stage_read_names_why_a_source_is_refused() {
+        use er_save_redirect::SaveSourceRejection;
+        let dir =
+            std::env::temp_dir().join(format!("er-quickload-stage-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            read_normalized_save_for_stage(&dir.join("absent.sl2"), 76_561_197_960_265_729),
+            Err(SaveSourceRejection::MissingOrNotFile)
+        );
+        let tiny = dir.join("tiny.sl2");
+        std::fs::write(&tiny, b"BND4").unwrap();
+        assert_eq!(
+            read_normalized_save_for_stage(&tiny, 76_561_197_960_265_729),
+            Err(SaveSourceRejection::WrongSize {
+                len: 4,
+                expected: SAVE_OVERRIDE_EXPECTED_BYTES,
+            })
+        );
+        assert_eq!(
+            validate_staged_source_bytes(&vec![0_u8; SAVE_OVERRIDE_EXPECTED_BYTES as usize]),
+            Err(SaveSourceRejection::NotBnd4)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The production one-shot must refuse to touch the disk from inside a detour. With no
     /// configured save file it normally reaches the "no configured save file" one-shot log; held

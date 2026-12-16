@@ -45,6 +45,18 @@ VERBATIM = (
     "the next step whenever you want it."
 )
 
+# A closer that parked a rebase "when you ask" inside a status table and was not halted, verbatim.
+WHEN_YOU_ASK_CLOSER = (
+    "#789 is merged, and its worktree and branch are removed. Run from the main checkout, "
+    "`merge-when-ready.py` merged it and cleaned up in one pass, with nothing left over. The "
+    "tail-guard fix is still committed but not pushed: fa04956, on "
+    "`fix/tail-helper-through-variable` in `/home/banon/.config/cupcake`.\n\n"
+    "| Still open | State |\n"
+    "|---|---|\n"
+    "| #782, #785, #786 | Conflict with main, so they get no CI; I'll rebase them when you ask |\n"
+    "| Waves 10–11 | Not started |"
+)
+
 # The legitimate ending the guard must never touch: a blocker only the user can clear.
 BLOCKER = "Blocked on an interactive Steam login you have to do yourself."
 
@@ -153,6 +165,59 @@ def main() -> int:
         ("at-your-convenience", "Staging is done. The launch can happen at your convenience."),
     ):
         expect_facts(name, [user("go"), assistant_text(text)], offer=True, extblocked="0", userneed="0", destructive="0")
+
+    # --- the user's future ask as the condition ----------------------------------------------------
+
+    # The verbatim closer that slipped through: the offer sits in a markdown table cell and the
+    # condition is "when you ask", which the condition list did not hold. Every other part of the
+    # offer ("I'll", "rebase") was already recognised.
+    expect_facts(
+        "when-you-ask-in-a-table-cell",
+        [user("go"), assistant_text(WHEN_YOU_ASK_CLOSER)],
+        offer="I'll rebase them when you ask /",
+        extblocked="0",
+        userneed="0",
+        destructive="0",
+    )
+    for name, text in (
+        ("once-you-ask", "#782 conflicts with main. I'll rebase it once you ask."),
+        ("if-you-ask", "#782 conflicts with main. I can rebase it if you ask."),
+        ("on-your-word", "#782 conflicts with main. I'll rebase it on your word."),
+        ("once-youre-ready", "#782 conflicts with main. I'll rebase it once you're ready."),
+        ("if-asked", "#782 conflicts with main. I'll rebase it if asked."),
+        # A table whose parked row is not among the last two lines: every row of a trailing table is
+        # closing material.
+        (
+            "offer-in-an-upper-table-row",
+            "| PR | State |\n|---|---|\n| #782 | Conflicts; I'll rebase it when you ask |\n"
+            "| #785 | Green |\n| Waves 10–11 | Not started |",
+        ),
+    ):
+        expect_facts(name, [user("go"), assistant_text(text)], offer=True, extblocked="0", userneed="0", destructive="0")
+
+    # The past tense reports a request that already came, so nothing is parked.
+    expect_clean(
+        "when-you-asked-is-a-report",
+        [user("go"), assistant_text("#782 conflicted with main. I rebased it when you asked, and CI is green.")],
+    )
+    # The same table with the work done rather than parked.
+    expect_clean(
+        "table-of-finished-work",
+        [
+            user("go"),
+            assistant_text(
+                "| PR | State |\n|---|---|\n| #782, #785 | Rebased onto main; CI running |\n"
+                "| Waves 10–11 | Not started |"
+            ),
+        ],
+    )
+    # A genuine fork beside the same offer stays exempt.
+    expect_facts(
+        "when-you-ask-beside-a-real-question",
+        [user("go"), assistant_text("Which PR goes first, #782 or #785? I'll rebase them when you ask.")],
+        offer=True,
+        userneed="1",
+    )
 
     # --- the endings AGENTS.md says may legitimately land on the user ------------------------------
 
