@@ -684,6 +684,24 @@ CASES = [
         "as parking work that nothing stops",
     ),
     Case(
+        "deferred_offer_when_you_ask_table.jsonl",
+        "parking an action you are already authorised to take",
+        "the verbatim closer that reports #789 merged and ends on a status table whose row reads "
+        "'I'll rebase them when you ask' -- a rebase the agent may do, parked on the user's future "
+        "ask. It passed because 'when you ask' was missing from the condition list",
+    ),
+    Case(
+        "deferred_offer_once_you_ask.jsonl",
+        "parking an action you are already authorised to take",
+        "the same rebase parked in prose behind 'once you ask'",
+    ),
+    Case(
+        "deferred_offer_rebased_report.jsonl",
+        None,
+        "'I rebased it when you asked' reports a request that already came and the work done -- "
+        "must NOT halt",
+    ),
+    Case(
         "deferred_evidence_read.jsonl",
         "pointing at evidence that already exists and did not open it",
         "the turn closes on 'er-quickload-autoload-debug.log will say which' and never opens the "

@@ -47,7 +47,18 @@ CONDITION_RE = re.compile(
     r"|\bwhenever\s+(?:you|that|it)\s+(?:suits|works|want|like)\b"
     r"|\bat\s+your\s+(?:convenience|leisure|discretion|signal|command|say-?so|pace)\b"
     r"|\bon\s+your\s+(?:say-?so|signal|word|mark|go|cue|nod)\b"
-    r"|\bwhen(?:ever)?\s+you\s+(?:hit|press|come\s+back|get\s+back)\b",
+    r"|\bwhen(?:ever)?\s+you\s+(?:hit|press|come\s+back|get\s+back)\b"
+    # The user's future ask as the trigger. Measured on a closer whose table row read "Conflict with
+    # main, so they get no CI; I'll rebase them when you ask": every other part of the offer was
+    # already recognised, and only this spelling of the condition was missing. "once" parks the same
+    # way "when" does ("once you're ready", "once you ask"). The past "when you asked" is left out:
+    # it reports a request that already came.
+    r"|\b(?:when(?:ever)?|once|if|after)\s+you(?:'re|\s+are)?\s+"
+    r"(?:ask|asks|request|tell\s+me|say\s+so|give\s+(?:the|me\s+the)\s+(?:word|go|go-?ahead|nod)"
+    r"|ok|okay|green-?light)\b"
+    r"|\bonce\s+you(?:'re|\s+are)?\s+(?:want|wants|like|wish|ready|say|choose|decide|prefer)\b"
+    r"|\b(?:if|when|once)\s+(?:asked|requested|told\s+to)\b|\bon\s+request\b"
+    r"|\bon\s+your\s+(?:ask|request|instruction|ok|okay|go-?ahead)\b",
     re.IGNORECASE,
 )
 
@@ -162,7 +173,23 @@ def clause_of(sentence, match_start):
 # Near the end, not anywhere: a condition in the middle of a long report is usually narration of a
 # past choice, while the same words in the closing region are the parking. Two sentences of
 # tolerance, because the offer often trails a one-sentence status line.
-closing_region = sentences(closer)[-2:]
+#
+# A closer that ends in a markdown table is a status table, and every row of it is closing material:
+# the offer sits in whichever row names the parked item, not necessarily the last two. So the rows of
+# a trailing table join the region as well.
+def trailing_table(text):
+    rows = []
+    for line in reversed(text.rstrip().splitlines()):
+        if not line.lstrip().startswith("|"):
+            break
+        rows.append(line)
+    return sentences("\n".join(reversed(rows)))
+
+
+closing_region = []
+for _s in trailing_table(closer) + sentences(closer)[-2:]:
+    if _s not in closing_region:
+        closing_region.append(_s)
 
 offer = ""
 offer_sentence = ""

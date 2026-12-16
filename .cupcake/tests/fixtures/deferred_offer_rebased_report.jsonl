@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "keep going"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "#782 conflicted with main. I rebased it when you asked, and its CI is green."}]}}
