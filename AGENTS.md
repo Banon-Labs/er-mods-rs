@@ -715,6 +715,19 @@ beside the repo. So:
   `gh pr merge <N> --merge && python3 scripts/after-merge-cleanup.py <N>`. The cleanup removes every
   worktree holding the PR's head branch under the ledger's refusals (all but the 24 h idle window) and
   prints what it kept and why.
+- Waiting for PRs to become mergeable goes through
+  `python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo <owner>/<name>]`, run with
+  `run_in_background` (`--selftest` fakes gh). It merges each PR with `gh pr merge <N> --merge`
+  once it is open, not a draft, mergeable and its checks are green, runs `after-merge-cleanup.py
+  <N>`, and exits non-zero naming the PR the moment one conflicts with its base, a check goes red
+  or a merge is refused, so the task notification fires. A hand-written loop once printed "merge
+  refused, retrying" for hours on a PR in conflict with main and never woke the agent. The
+  PreToolUse guard `.cupcake/policies/claude/no_gh_pr_merge_loop.rego`
+  (ER-EFFECTS-NO-GH-PR-MERGE-LOOP) refuses a Bash command that runs `gh pr merge` inside a
+  `while`, `until` or `for` loop (its condition included) and names the script; a single merge,
+  or one chained with its cleanup, stays allowed. Tested by
+  `.cupcake/tests/no_gh_pr_merge_loop_test.rego` and the merge-loop cases in
+  `scripts/test-cupcake-policies.py`.
 - A `review` worktree is finished, pushed or deleted by whoever made it; nothing removes one for
   them.
 
