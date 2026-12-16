@@ -1139,7 +1139,11 @@ def run_orphaned_rego_suites() -> None:
         return
     for suite in ORPHANED_REGO_SUITES:
         result = starved_or_hung.run(
-            ["opa", "test", *(str(REPO_ROOT / part) for part in suite)],
+            # `--timeout 60s` replaces opa's 5 s per-test deadline, as check.sh's own sweep does:
+            # under the load of a pre-push suite running beside others, seven
+            # teardown_must_relaunch cases hit 5.5-6.5 s and failed with
+            # eval_cancel_error while every one of them passes unloaded.
+            ["opa", "test", "--timeout", "60s", *(str(REPO_ROOT / part) for part in suite)],
             cwd=REPO_ROOT,
             text=True,
             window=OPA_TEST_TIMEOUT_SECONDS,
