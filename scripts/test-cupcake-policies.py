@@ -1220,6 +1220,22 @@ def guard_test_suite_cases() -> list[PolicyCase]:
         return []
     return [
         PolicyCase("allow-committed-guard-test-suite", f"python3 {GUARD_TEST_SUITE}", True),
+        # Refused for its `git status` and `git diff`: a `~` cd into the guard repo, then the
+        # suite by its relative path.
+        PolicyCase(
+            "allow-guard-test-suite-after-git-status-and-diff",
+            f"cd ~/.config/cupcake && git status --short && git diff --stat && timeout 28 "
+            f"python3 tests/{GUARD_TEST_SUITE.name} | tail -2",
+            True,
+        ),
+        # A diff that writes the suite keeps the refusal.
+        PolicyCase(
+            "deny-guard-test-suite-after-git-diff-output",
+            f"cd ~/.config/cupcake && git diff --output=tests/{GUARD_TEST_SUITE.name} && "
+            f"python3 tests/{GUARD_TEST_SUITE.name}",
+            False,
+            "python file write from Bash",
+        ),
         # The same file is scanned like any other script when the command could rewrite it.
         PolicyCase(
             "deny-guard-test-suite-beside-a-write-tool",
