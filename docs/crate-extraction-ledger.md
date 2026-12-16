@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 75 | 36,254 |
+| all ledgered source | 75 | 36,703 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -290,8 +290,8 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `present_overlay.rs` | 834 | product present mechanism | R3 |
 | `save_picker.rs` | 3 | product save-picker compatibility shim | R17 |
 | `save_redirect.rs` | 9 | save-redirect facade | R32 |
-| `save_redirect/file_ops.rs` | 318 | save-file hook implementation | R32-R37 |
-| `save_redirect/path_hooks.rs` | 2,327 | save source/path policy and redirect adapters | R32-R37 |
+| `save_redirect/file_ops.rs` | 323 | save-file hook implementation | R32-R37 |
+| `save_redirect/path_hooks.rs` | 2,771 | save source/path policy and redirect adapters | R32-R37 |
 | `startup_hooks.rs` | 92 | product startup root and arming facade | `STAY` |
 | `startup_hooks/diagnostics/layout_global_hooks.rs` | 364 | mixed title, quit, and product diagnostics | R11 and R22 |
 | `startup_hooks/diagnostics/mod.rs` | 17 | diagnostics module facade | `STAY` |
