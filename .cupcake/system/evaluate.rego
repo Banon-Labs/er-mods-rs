@@ -32,6 +32,7 @@ evaluate := {
 all_halts contains decision if some decision in data.cupcake.policies.builtins.git_pre_check.halt
 all_halts contains decision if some decision in data.cupcake.policies.builtins.protected_paths.halt
 all_halts contains decision if some decision in data.cupcake.policies.builtins.rulebook_security_guardrails.halt
+all_halts contains decision if some decision in data.cupcake.policies.claude.authorize_all_pending.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.authorize_sha_not_a_tip.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.correction_encoded_first.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.guard_layer_destructive_guard.halt
@@ -97,6 +98,7 @@ all_denials contains decision if some decision in data.cupcake.policies.claude.g
 all_denials contains decision if some decision in data.cupcake.policies.claude.me3_launch_needs_windows_binaries_dir.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.monitor_rate_limit.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_force_remove_dirty_worktree.deny
+all_denials contains decision if some decision in data.cupcake.policies.claude.no_gh_pr_merge_loop.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_grep_for_build_errors.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_lint_before_commit.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_product_work_before_tool_fix.deny

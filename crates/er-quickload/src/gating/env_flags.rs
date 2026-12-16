@@ -12,22 +12,10 @@ use super::*;
 pub(crate) fn product_autoload_enabled() -> bool {
     PRODUCT_AUTOLOAD_ARMED.load(Ordering::SeqCst) == OWN_STEPPER_CALL_INC
 }
-/// True on native Windows (Wine's `ntdll` exports `wine_get_version`). Cached. Driving the game's
-/// offscreen model render mid-load crashes the strict native D3D12 driver (2026-07-15).
+/// True on native Windows (not Wine/Proton). Driving the game's offscreen model render mid-load
+/// crashes the strict native D3D12 driver (2026-07-15).
 pub(crate) fn is_native_windows() -> bool {
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    static CACHED: AtomicUsize = AtomicUsize::new(0); // 0=unknown, 1=native, 2=wine
-    match CACHED.load(Ordering::SeqCst) {
-        1 => return true,
-        2 => return false,
-        _ => {}
-    }
-    let is_wine = unsafe { GetModuleHandleW(windows::core::w!("ntdll.dll")) }
-        .ok()
-        .map(|h| unsafe { GetProcAddress(h, windows::core::s!("wine_get_version")) }.is_some())
-        .unwrap_or(false);
-    CACHED.store(if is_wine { 2 } else { 1 }, Ordering::SeqCst);
-    !is_wine
+    !er_game_base::wine::running_under_wine()
 }
 
 /// Force the profile-portrait 3D model render at the title/menu phase (valid GxDrawContext):

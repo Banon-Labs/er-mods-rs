@@ -22,7 +22,7 @@ use crate::constants::{
 /// DLUID (input-device manager) singleton RVA (2.7.2.0) and its input-accept-while-unfocused flag.
 /// Holding `[DLUID+0x88d]=1` every probe frame makes the game apply the injected stick while the
 /// window is unfocused (bd breakthrough-pad-boundary-injection-moves-char-needs-focus).
-const DLUID_SINGLETON_RVA: u32 = 0x4864d48;
+const DLUID_SINGLETON_RVA: u32 = er_game_base::rva::DLUID_SINGLETON_RVA as u32;
 const DLUID_INPUT_ACTIVE_FLAG_OFFSET: usize = 0x88d;
 const HEAP_LO: usize = 0x1_0000;
 

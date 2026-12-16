@@ -141,10 +141,8 @@ pub fn control_on_disactive_window(base: usize) -> u8 {
     )
 }
 
-/// `DLUID::DLUserInputManagerImpl` singleton (2.7.2.0 `0x4864d48`), the input-device manager.
-///
-/// Shared spelling with `er-input-harness`'s `DLUID_SINGLETON_RVA`.
-const DLUID_SINGLETON_RVA: usize = 0x4864d48;
+/// `DLUID::DLUserInputManagerImpl` singleton, the input-device manager.
+const DLUID_SINGLETON_RVA: usize = er_game_base::rva::DLUID_SINGLETON_RVA;
 
 /// `DLUserInputManagerImpl+0x88d` -- the "the window we were given IS the active window" latch.
 ///

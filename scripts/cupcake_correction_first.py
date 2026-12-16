@@ -25,7 +25,7 @@ Two halves live here so the UserPromptSubmit reminder and the Stop guard cannot 
                            `cupcake_challenged_convention.challenged_choice`). A task request ("run
                            r10"), a question about the game or the code, and a fact the user supplies
                            are not corrections, and neither is another agent's message the harness
-                           delivers as a prompt (`_AGENT_MESSAGE_RE`). Measured on 111 labelled
+                           delivers as a prompt (`_AGENT_MESSAGE_RE`). Measured on 113 labelled
                            prompts (and 13
                            borderline ones, reported unscored) in
                            .cupcake/tests/corpus/correction_prompts.jsonl by the `corpus_failures`
@@ -34,9 +34,11 @@ Two halves live here so the UserPromptSubmit reminder and the Stop guard cannot 
   `judge(prompt, span)`    for the transcript tail after the user's latest typed prompt: the facts the
                            Stop guard halts on, or None. The turn's tool calls are sorted into
                              enforcement -- an Edit/Write to .cupcake/**, AGENTS.md,
-                                            scripts/cupcake_*.py, scripts/test-cupcake-*.py or
-                                            scripts/test-*-signal.py, or an Agent launch whose brief
-                                            names one of those paths;
+                                            scripts/cupcake_*.py, scripts/test-cupcake-*.py,
+                                            scripts/test-*-signal.py, scripts/hooks/pre-commit or a
+                                            check script that hook runs (`precommit_wired`), or an
+                                            Agent launch whose brief names one of those paths or
+                                            the hook;
                              instance    -- any other Edit/Write, a Bash that is not read-only,
                                             SendMessage, TaskStop, or any other Agent launch;
                              neutral     -- reads (Read, Grep, ListAgents, ToolSearch, read-only Bash).
@@ -52,7 +54,17 @@ The user's latest typed prompt is found with `cupcake_push_authorization.prompt_
 definition this repo has of "a message the user typed": task notifications, system reminders, hook
 feedback and compaction summaries are not prompts, and a turn does not restart at them.
 
-`--selftest` runs the unit cases below.
+The pre-commit forms are for a correction about what code may contain. Whether a correction is of
+that kind is not judged: on the labelled corpus, three of the 55 corrections are about code content
+(two in the model scripts, one the RVA convention of session 1c016547), and a term list for them
+("hard-coded", "RVA", "0x...", "one off rules", "script", ...) flags those three plus one correction
+about pushing ("Your script will remind you"): precision 0.75 on three positives, which measures
+nothing. So the guard accepts every form for every correction, and the halt reason and the
+UserPromptSubmit line say which form fits which.
+
+`--selftest` runs the unit cases below. `--classify` reads one prompt a line on stdin (a JSON string
+or an object with `prompt`) and prints `1<TAB><sentence>` or `0`, for replaying a change to the
+classifier over prompts pulled from transcripts.
 """
 from __future__ import annotations
 
@@ -233,6 +245,14 @@ _COMPLAINT_RES = [
     r"\b(?:know|understand|wonder|figure\s+out|tell\s+me)\s+why\s+you\s+(?!think\b|believe\b|suppose\b)",
     # "I thought you knew, and I didn't need to tell you"
     r"\bi\s+thought\s+you\s+(?:knew|would|were\s+going\s+to|had)\b",
+    # "I thought we can't use VAs, we have to use RVAs because not everyone has a base of
+    # 0x1_4000_0000?" (session 1c016547, message 3056c1e7): the repo's practice, put against what the
+    # agent wrote.
+    r"\bi\s+thought\s+we\s+(?:can'?t|cannot|couldn'?t|weren'?t|were\s+not|shouldn'?t|should\s+not"
+    r"|have\s+to|had\s+to|must|need(?:ed)?\s+to|were\s+(?:supposed|meant)\s+to)\b",
+    # "I expect that if I correct you, and its a correction for future, that we prevent its future
+    # commits through some pre-commit"
+    r"\b(?:if|when|whenever)\s+i\s+correct\s+you\b",
     # "as your instructions provide", "Whatever instruction told you to record in memories"
     r"\bas\s+your\s+(?:own\s+)?(?:instructions|rules|skills?)\b"
     r"|\byour\s+(?:own\s+)?(?:instructions|agents\.md|rules)\s+(?:say|said|provide|require|tell|should)\b"
@@ -350,16 +370,73 @@ ENFORCEMENT_PATH_RE = re.compile(
     r"|(?:^|/)scripts/cupcake_[^/]*\.py$"
     r"|(?:^|/)scripts/test-cupcake-[^/]*\.py$"
     r"|(?:^|/)scripts/test-[^/]*-signal\.py$"
+    r"|(?:^|/)scripts/hooks/pre-commit$"
 )
+
+# A correction about what code may contain (an absolute address where the repo writes module base +
+# RVA, a hard-coded string) is not prevented by a .cupcake guard, which judges the agent's tool calls
+# and never sees a commit's contents, nor by AGENTS.md, which binds nothing. User words, verbatim: "I
+# expect that if I correct you, and its a correction for future, that we prevent its future commits
+# through some pre-commit". So the git pre-commit hook (core.hooksPath = scripts/hooks) is an
+# encoding, and so is a check script it runs, new or edited: a `scripts/<name>.py|.sh` the hook's
+# code names, read from the hook on disk at Stop and from this turn's own edits of the hook (a check
+# written first and wired into the hook later in the turn counts from where it was written).
+PRECOMMIT_HOOK = "scripts/hooks/pre-commit"
+_SCRIPT_PATH_RE = re.compile(r"^(.*?)/?(scripts/[^/]+\.(?:py|sh))$")
+_HOOK_SCRIPT_RE = re.compile(r"\bscripts/[\w.-]+\.(?:py|sh)\b")
+
+
+def hook_scripts(text: str) -> set[str]:
+    """The `scripts/<name>.py|.sh` paths a pre-commit hook's code names, comment lines left out (the
+    hook's header names scripts/install-git-hooks.sh, which it does not run)."""
+    code = "\n".join(line for line in (text or "").splitlines() if not line.lstrip().startswith("#"))
+    return set(_HOOK_SCRIPT_RE.findall(code))
+
+
+def _edit_texts(inp: dict) -> list[str]:
+    """The text an Edit, MultiEdit or Write puts into its file."""
+    texts = [str(inp.get(k) or "") for k in ("new_string", "content")]
+    for edit in inp.get("edits") or []:
+        if isinstance(edit, dict):
+            texts.append(str(edit.get("new_string") or ""))
+    return texts
+
+
+def precommit_wired(blocks: list[dict]) -> set[str]:
+    """Every `<root>/scripts/<name>` the pre-commit hook runs, for the roots this turn's edits touch:
+    the hook on disk under each root, plus what this turn wrote into a hook."""
+    wired: set[str] = set()
+    roots: set[str] = set()
+    for block in blocks:
+        if str(block.get("name") or "") not in WRITE_TOOLS:
+            continue
+        inp = _tool_input(block)
+        path = str(inp.get("file_path") or "")
+        if path.endswith("/" + PRECOMMIT_HOOK) or path == PRECOMMIT_HOOK:
+            root = path[: -len(PRECOMMIT_HOOK)].rstrip("/")
+            for text in _edit_texts(inp):
+                wired |= {f"{root}/{s}" if root else s for s in hook_scripts(text)}
+        m = _SCRIPT_PATH_RE.match(path)
+        if m:
+            roots.add(m.group(1))
+    for root in roots:
+        try:
+            with open(os.path.join(root or ".", PRECOMMIT_HOOK), encoding="utf-8", errors="replace") as fh:
+                on_disk = fh.read()
+        except OSError:
+            continue
+        wired |= {f"{root}/{s}" if root else s for s in hook_scripts(on_disk)}
+    return wired
 
 # An agent launch counts as enforcement when its brief names an enforcement path, the same set
 # ENFORCEMENT_PATH_RE accepts for an edit: AGENTS.md says "made directly or by an agent whose brief
 # names those paths". A bare "guard", "policy", "rego", "cupcake" or "Stop hook" is not a path: a
 # brief that says only those can leave every file under .cupcake/ untouched, and "guard" is also an
-# Elden Ring mechanic (a guard counter, guard damage).
+# Elden Ring mechanic (a guard counter, guard damage). A brief naming the pre-commit hook counts; one
+# naming only a check script does not, since nothing says the hook will run it.
 ENFORCEMENT_BRIEF_RE = re.compile(
     r"\.cupcake/|\bAGENTS\.md\b|\bscripts/cupcake_|\bscripts/test-cupcake-"
-    r"|\btest-[\w-]+-signal\.py\b"
+    r"|\btest-[\w-]+-signal\.py\b|\bscripts/hooks/pre-commit\b"
 )
 
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -928,13 +1005,14 @@ def _tool_input(block: dict) -> dict:
     return inp if isinstance(inp, dict) else {}
 
 
-def classify(block: dict) -> str:
-    """'enforcement', 'instance' or 'neutral' for one tool_use block."""
+def classify(block: dict, wired: set[str] | frozenset[str] = frozenset()) -> str:
+    """'enforcement', 'instance' or 'neutral' for one tool_use block. `wired` is
+    `precommit_wired`'s set: an edit of a check script the pre-commit hook runs is enforcement."""
     name = str(block.get("name") or "")
     inp = _tool_input(block)
     if name in WRITE_TOOLS:
         path = str(inp.get("file_path") or inp.get("notebook_path") or "")
-        return "enforcement" if ENFORCEMENT_PATH_RE.search(path) else "instance"
+        return "enforcement" if ENFORCEMENT_PATH_RE.search(path) or path in wired else "instance"
     if name in AGENT_TOOLS:
         brief = " ".join(str(inp.get(k) or "") for k in ("description", "prompt", "script", "name"))
         return "enforcement" if ENFORCEMENT_BRIEF_RE.search(brief) else "instance"
@@ -1019,6 +1097,14 @@ def judge(prompt: str, span: list[dict]) -> dict | None:
     halted_at = None
     closing = ""
     order = 0
+    blocks = [
+        block
+        for ev in span
+        if ev.get("type") == "assistant" and not ev.get("isSidechain")
+        for block in (ev.get("message") or {}).get("content") or []
+        if isinstance(block, dict) and block.get("type") == "tool_use"
+    ]
+    wired = precommit_wired(blocks)
     for ev in span:
         if _halt_feedback(ev):
             halted_at = order
@@ -1035,7 +1121,7 @@ def judge(prompt: str, span: list[dict]) -> dict | None:
             if block.get("type") != "tool_use":
                 continue
             closing = ""  # prose before a tool call is not the closing message
-            kind = classify(block)
+            kind = classify(block, wired)
             if kind == "enforcement" and first_enforcement is None:
                 first_enforcement = order
             elif kind == "instance" and first_instance is None:
@@ -1183,6 +1269,9 @@ SYSTEM_NOTIFICATION_PROMPT = (
 )
 
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def selftest() -> int:
     def tool(name, **inp):
         return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": name, "input": inp}]}}
@@ -1244,6 +1333,12 @@ def selftest() -> int:
         # The user's own words beside one are still read.
         (HANDBACK_PROMPT + "\n\nYou forgot the flag again.", True),
         (SYSTEM_NOTIFICATION_PROMPT + "\nYou forgot the flag again.", True),
+        # Session 1c016547, message 3056c1e7: a code convention put against what the agent wrote.
+        ("I thought we can't use VAs, we have to use RVAs because not everyone has a base of 0x1_4000_0000?",
+         True),
+        ("I expect that if I correct you, and its a correction for future, that we prevent its future "
+         "commits through some pre-commit", True),
+        ("I thought we were done with that run, what's left?", False),
     ]
     for text in (CAPABILITY_ASK, "a. b!  c\n\nd? e", "  x;y"):
         clean = clean_prompt(text)
@@ -1393,7 +1488,40 @@ def selftest() -> int:
           {"type": "attachment", "attachment": {"type": "hook_blocking_error", "hookEvent": "Stop",
                                                  "blockingError": {"blockingError": HALT_MARKER + ": ..."}}},
           say("Still closed.")], "instance_first"),
+        # A correction about what code may contain is encoded in the git pre-commit hook or a check
+        # script that hook runs.
+        ("the pre-commit hook first",
+         [tool("Edit", file_path="/r/scripts/hooks/pre-commit", old_string="a", new_string="b"),
+          tool("Edit", file_path="/r/crates/x/src/lib.rs"), say("Encoded, then fixed.")], None),
+        ("a new check script, wired into the hook later in the turn, then the instance",
+         [tool("Write", file_path="/r/scripts/check-no-image-base.py", content="..."),
+          tool("Edit", file_path="/r/scripts/hooks/pre-commit", old_string="a",
+               new_string='run "no-image-base" python3 scripts/check-no-image-base.py'),
+          tool("Edit", file_path="/r/crates/x/src/lib.rs"), say("Encoded, then fixed.")], None),
+        ("a check script the hook does not run is not enforcement",
+         [tool("Write", file_path="/r/scripts/check-no-image-base.py", content="..."),
+          tool("Edit", file_path="/r/crates/x/src/lib.rs"), say("Fixed.")], "instance_first"),
+        ("a hook comment naming the script does not wire it",
+         [tool("Write", file_path="/r/scripts/check-no-image-base.py", content="..."),
+          tool("Edit", file_path="/r/scripts/hooks/pre-commit", old_string="a",
+               new_string="# see scripts/check-no-image-base.py"),
+          tool("Edit", file_path="/r/crates/x/src/lib.rs"), say("Fixed.")], "instance_first"),
+        ("an edit of a check script the hook on disk runs",
+         [tool("Edit", file_path=f"{REPO_ROOT}/scripts/check-no-timeouts.py", old_string="a", new_string="b"),
+          tool("Edit", file_path=f"{REPO_ROOT}/crates/x/src/lib.rs"), say("Encoded, then fixed.")], None),
+        ("an agent briefed with the pre-commit hook",
+         [tool("Agent", prompt="Add a check to scripts/hooks/pre-commit that refuses ..."),
+          tool("Edit", file_path="/r/crates/x/src/lib.rs"), say("Launched.")], None),
+        ("the instance before the pre-commit hook",
+         [tool("Edit", file_path="/r/crates/x/src/lib.rs"),
+          tool("Edit", file_path="/r/scripts/hooks/pre-commit", old_string="a", new_string="b"),
+          say("Fixed, then encoded.")], "instance_first"),
     ]
+    if hook_scripts("# Install with: bash scripts/install-git-hooks.sh\nrun x python3 scripts/check-a.py\n") != {
+        "scripts/check-a.py"
+    }:
+        bad += 1
+        print("FAIL hook_scripts must read the hook's code and skip its comments")
     for name, span, want in turns:
         facts = judge(corr, span)
         got = facts["verdict"] if facts else None
@@ -1403,7 +1531,7 @@ def selftest() -> int:
     if judge("run r10", [tool("Edit", file_path="/r/src/x.rs"), say("Done.")]) is not None:
         bad += 1
         print("FAIL a task prompt must never be judged")
-    total = len(prompts) + len(reads) + len(writes) + len(turns) + 1
+    total = len(prompts) + len(reads) + len(writes) + len(turns) + 2
     print(f"cupcake_correction_first selftest {'ok' if not bad else 'FAILED'} ({total - bad}/{total})")
     return 1 if bad else 0
 
@@ -1416,5 +1544,25 @@ def stop_signal(hook) -> None:
         print(line)
 
 
+def classify_stdin() -> int:
+    """`--classify`: one prompt per stdin line, as a JSON string or an object with a `prompt` field;
+    prints `1<TAB><sentence>` for a correction and `0` otherwise, for replaying a change to the
+    classifier over prompts pulled from transcripts."""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = line
+        prompt = row.get("prompt") if isinstance(row, dict) else row
+        said = correction(prompt) if isinstance(prompt, str) else ""
+        print(f"1\t{said}" if said else "0")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(selftest() if "--selftest" in sys.argv[1:] else 0)
+    if "--selftest" in sys.argv[1:]:
+        sys.exit(selftest())
+    sys.exit(classify_stdin() if "--classify" in sys.argv[1:] else 0)

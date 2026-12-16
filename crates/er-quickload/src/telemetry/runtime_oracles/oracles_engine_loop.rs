@@ -159,7 +159,7 @@ fn write_engine_loop_oracles(body: &mut String, base: usize) {
     // 20fps reloads fixed_spf stays 0.0167 and use_dynamic_lock=0 while task_delta rises to 0.05,
     // with SyncInterval=1 and 4 refreshes/present: render-bound, not capped.
     {
-        const CS_FLIPPER_SINGLETON_RVA: usize = 0x4590b78;
+        const CS_FLIPPER_SINGLETON_RVA: usize = er_game_base::rva::CS_FLIPPER_SINGLETON_RVA;
         let flipper = unsafe {
             crate::safe_read_usize(er_game_base::mem::game_data_addr(
                 base,

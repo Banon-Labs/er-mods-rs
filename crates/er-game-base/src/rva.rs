@@ -21,6 +21,25 @@ pub const CS_MENU_MAN_GLOBAL_RVA: usize = 0x3d72840;
 pub const CS_WORLD_GEOM_MAN_GLOBAL_RVA: usize = 0x3d70c38;
 /// `GameMan` singleton global (save-slot owner).
 pub const GAME_MAN_SINGLETON_RVA: usize = 0x3d709a8;
+/// `CSNowLoadingHelperImp` singleton global (2.7.2.0 `0x143d67f48`, 1.16.2 `0x143d60ec8`). Its
+/// byte at `+0xed` is the "now loading" latch.
+///
+/// Aliased as `NOW_LOADING_SINGLETON_RVA` in er-input-harness and as
+/// `RuntimeGlobalRva::NowLoadingSingleton` in er-title-flow.
+pub const NOW_LOADING_SINGLETON_RVA: usize = 0x3d67f48;
+/// `CSFlipperImp` singleton global (2.7.2.0 `0x144590b78`, 1.16.2 `0x144589ad8`), the game's
+/// frame timer: `fixed_spf` f32 at `+0x1c` is the frame-time target, `task_delta` at `+0x268` the
+/// measured frame time, `mode_current` i32 at `+0xc`.
+///
+/// Aliased as `CS_FLIPPER_SINGLETON_RVA` in er-input-harness, er-quickload and er-telemetry-core.
+pub const CS_FLIPPER_SINGLETON_RVA: usize = 0x4590b78;
+/// `DLUID::DLUserInputManagerImpl` singleton global (2.7.2.0 `0x144864d48`, 1.16.2
+/// `0x14485dc18`), the input-device manager. Its byte at `+0x88d` is the "the window we were
+/// given is the active window" latch the game clears every frame it is not `GetActiveWindow`.
+///
+/// Aliased as `DLUID_SINGLETON_RVA` in er-focus-input, er-input-harness and er-quickload (a `u32`
+/// there), and as `RuntimeGlobalRva::DluidInputManager` in er-title-flow.
+pub const DLUID_SINGLETON_RVA: usize = 0x4864d48;
 /// `CS::CSNetMan` singleton global -- `0x143d74f28` on 2.7.2.0 (`0x143d6de98` on 1.16.2).
 ///
 /// Reached for `BreakInManager` at `+0xa8`, which is where the host currently being negotiated

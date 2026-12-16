@@ -76,7 +76,8 @@ Fail-closed choices on the command, each of which makes every operand `UNKNOWN`:
   since 2026-11-26: it is the one subcommand measured to run no program named in repo config
   (`GIT_READ_ONLY_SUBCOMMANDS`); see `git_reads_only` for what still marks it. Nor, since
   2026-12-06, does a `git grep` whose options and config name no program it would run
-  (`git_grep_reads_only`);
+  (`git_grep_reads_only`), nor a `git status` or `git diff` held to the same reading
+  (`git_status_diff_reads_only`);
 * a `sed` that can write: `-i`/`--in-place`, a script read from a file (`-f`), a script that
   is not a literal (any part outside single quotes holding `$`, a backtick or a glob), or a
   literal script with a `w`/`W`/`e` command, an `s///w` or `s///e` flag, or anything the
@@ -151,6 +152,39 @@ GIT_SAFE_GLOBAL_FLAGS = {"--no-pager", "-P", "--no-optional-locks"}
 # `<cmd>`; no hook ran. `git config --get-regexp` ran nothing piped (`pager.config` under a tty).
 # So a grep passes only when no flag runs a program and the config names none that it would run.
 GIT_GREP_CONFIG_RE = r"^(core\.fsmonitor|core\.pager|pager\.grep)$"
+# `git status` and `git diff` are let through on the same kind of reading (`git_status_diff_reads_only`).
+# Refused: `cd ~/.config/cupcake && git status --short && git diff --stat && timeout 28 python3
+# tests/check_background_tails.py | tail -2`, a committed guard test the same command without the two
+# gits admitted. Measured with git 2.56.1 in a scratch repo whose `.git/config` set `core.fsmonitor`,
+# `core.pager`, `pager.status`, `pager.diff`, `diff.external`, `diff.x.textconv`, `diff.x.command`,
+# `filter.x.clean`/`smudge`, `gpg.program`, `core.askPass`, `core.editor`, `core.sshCommand` and
+# `credential.helper` each to a command touching its own marker, with `* diff=x filter=x` in
+# `.gitattributes`, a modified and an untracked file: piped, `git status --short` and `git diff --stat`
+# each ran `core.fsmonitor` and `filter.x.clean`; under a tty (`script -qec`) they also ran
+# `pager.status` / `pager.diff`. Nothing else ran. The earlier measurement above has `diff`
+# running `diff.external` and textconv for patch output, so those keys mark it too, as does any
+# filter driver, whether or not `.gitattributes` names it.
+GIT_STATUS_DIFF_CONFIG_RE = (
+    r"^(core\.fsmonitor|core\.pager|pager\.(status|diff)|diff\.external"
+    r"|diff\..*\.(textconv|command)|filter\..*\.(clean|smudge|process))$"
+)
+# Options of `git status` / `git diff` that run nothing and write nothing (`--output=<file>` writes,
+# `--ext-diff` and `--textconv` run programs); any other option marks the git. A bundle of short
+# options passes when every letter is in the second set.
+GIT_STATUS_SAFE_OPTIONS = {
+    "-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--long",
+    "-z", "--no-renames", "--ahead-behind", "--no-ahead-behind", "--show-stash", "-u", "-uno",
+    "-unormal", "-uall", "--untracked-files", "--untracked-files=no", "--untracked-files=normal",
+    "--untracked-files=all", "--no-optional-locks",
+}
+GIT_STATUS_SAFE_SHORT = set("sbz")
+GIT_DIFF_SAFE_OPTIONS = {
+    "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary",
+    "--compact-summary", "--cached", "--staged", "--no-ext-diff", "--no-textconv", "--exit-code",
+    "--quiet", "-z", "--no-color", "--no-renames",
+}
+GIT_DIFF_SAFE_SHORT = set("z")
+GIT_DIFF_STAT_RE = re.compile(r"^--stat=\d+(,\d+){0,2}$")
 GIT_BOOLEANS = {"true", "false", "yes", "no", "on", "off", "1", "0"}
 GIT_FALSE = {"false", "no", "off", "0"}
 # Long options of `git grep` that run a program, as git's unambiguous-prefix matching reads them;
@@ -1353,7 +1387,8 @@ def git_reads_only(
     tokens: list[str], index: int, nested: bool, env_changed: bool, cwd: str | None = None
 ) -> bool:
     """The `git` at `tokens[index]` runs only `git rev-parse`, or a `git grep` that
-    `git_grep_reads_only` passes: the word is exactly `git` (found on `PATH`, not `./git`), in
+    `git_grep_reads_only` passes, or a `git status`/`git diff` that `git_status_diff_reads_only`
+    passes: the word is exactly `git` (found on `PATH`, not `./git`), in
     command position of the command line itself (`nested` is a word list read out of a
     `bash -c`, `sh -c`, `eval` or quoted string, which counts as not), nothing in the command
     changes git's environment (`env_changed`), only `-C <dir>` and the flags in
@@ -1378,10 +1413,108 @@ def git_reads_only(
         return False
     if words[j] in GIT_READ_ONLY_SUBCOMMANDS:
         return True
+    piped = end < len(tokens) and tokens[end] in {"|", "|&"}
     if words[j] == "grep":
-        piped = end < len(tokens) and tokens[end] in {"|", "|&"}
         return git_grep_reads_only(words, found, piped, cwd)
+    if words[j] in {"status", "diff"}:
+        return git_status_diff_reads_only(words, found, piped, cwd)
     return False
+
+
+def git_run_directory(found: GitGlobals, cwd: str | None) -> str | None:
+    """The directory a git whose global options are `found` runs in: `cwd`, then each `-C <dir>`
+    before the subcommand. None when it is not known or not a directory."""
+    directory = cwd
+    for option in found.options:
+        if option.word == "-C" and option.value is not None:
+            target = os.path.expanduser(option.value)
+            if not os.path.isabs(target):
+                if directory is None:
+                    return None
+                target = os.path.join(directory, target)
+            directory = os.path.normpath(target)
+    if directory is None or not os.path.isdir(directory):
+        return None
+    return directory
+
+
+def git_pager_quiet(config: dict[str, str], sub: str, piped: bool, found: GitGlobals) -> bool:
+    """A pager cannot start for `git <sub>`, or would be the default `less`: its output goes into
+    a pipe, or `--no-pager`/`-P` is given, or `pager.<sub>` is false, or neither `core.pager` nor
+    a non-boolean `pager.<sub>` is set. A stdout redirect is not counted, since `2>&1` and `>`
+    would have to be told apart."""
+    if piped or any(option.word in {"--no-pager", "-P"} for option in found.options):
+        return True
+    pager = config.get(f"pager.{sub}")
+    if pager is not None and pager.lower() in GIT_FALSE:
+        return True
+    if pager is not None and pager.lower() not in GIT_BOOLEANS:
+        return False
+    return "core.pager" not in config
+
+
+def git_status_diff_reads_only(
+    words: list[str], found: GitGlobals, piped: bool, cwd: str | None
+) -> bool:
+    """`git <words>`, whose subcommand `words[found.sub]` is `status` or `diff`, runs no program
+    and writes no file (the measurement is at `GIT_STATUS_DIFF_CONFIG_RE`):
+    * every option before `--` is in that subcommand's safe set (`GIT_STATUS_SAFE_OPTIONS`,
+      `GIT_DIFF_SAFE_OPTIONS`, `GIT_DIFF_STAT_RE`), or a bundle of its safe short letters;
+    * the config read in the directory it runs in sets `core.fsmonitor` to a boolean or not at
+      all, and no `diff.external`, textconv, diff command or filter driver;
+    * a pager cannot start (`git_pager_quiet`);
+    * the checkout has no `.gitmodules`: status and diff recurse into submodules, whose own config
+      this does not read.
+    An unknown directory, or a lookup that fails, is not read-only."""
+    assert found.sub is not None
+    sub = words[found.sub]
+    safe, short = (
+        (GIT_STATUS_SAFE_OPTIONS, GIT_STATUS_SAFE_SHORT)
+        if sub == "status"
+        else (GIT_DIFF_SAFE_OPTIONS, GIT_DIFF_SAFE_SHORT)
+    )
+    for word in words[found.sub + 1 :]:
+        if word == "--":
+            break
+        if not word.startswith("-") or word in safe:
+            continue
+        if sub == "diff" and GIT_DIFF_STAT_RE.match(word):
+            continue
+        if not word.startswith("--") and len(word) > 1 and set(word[1:]) <= short:
+            continue
+        return False
+    directory = git_run_directory(found, cwd)
+    if directory is None:
+        return False
+    config = git_grep_config(directory, GIT_STATUS_DIFF_CONFIG_RE)
+    if config is None:
+        return False
+    for key, value in config.items():
+        if key == "core.fsmonitor":
+            if value.lower() not in GIT_BOOLEANS:
+                return False
+        elif key != "core.pager" and not key.startswith("pager."):
+            return False
+    if not git_pager_quiet(config, sub, piped, found):
+        return False
+    top = git_toplevel(directory)
+    return top is not None and not os.path.lexists(os.path.join(top, ".gitmodules"))
+
+
+def git_toplevel(directory: str) -> str | None:
+    """The top of the work tree git finds from `directory`, with this process's environment (as
+    `git_grep_config` reads config), or None."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "--no-pager", "-C", directory, "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    top = proc.stdout.strip()
+    return top if proc.returncode == 0 and os.path.isabs(top) else None
 
 
 def git_grep_option_runs_program(word: str) -> bool:
@@ -1416,19 +1549,8 @@ def git_grep_reads_only(words: list[str], found: GitGlobals, piped: bool, cwd: s
             break
         if git_grep_option_runs_program(word):
             return False
-    directory = cwd
-    no_pager = False
-    for option in found.options:
-        if option.word == "-C" and option.value is not None:
-            target = os.path.expanduser(option.value)
-            if not os.path.isabs(target):
-                if directory is None:
-                    return False
-                target = os.path.join(directory, target)
-            directory = os.path.normpath(target)
-            continue
-        no_pager = no_pager or option.word in {"--no-pager", "-P"}
-    if directory is None or not os.path.isdir(directory):
+    directory = git_run_directory(found, cwd)
+    if directory is None:
         return False
     config = git_grep_config(directory)
     if config is None:
@@ -1436,25 +1558,18 @@ def git_grep_reads_only(words: list[str], found: GitGlobals, piped: bool, cwd: s
     fsmonitor = config.get("core.fsmonitor")
     if fsmonitor is not None and fsmonitor.lower() not in GIT_BOOLEANS:
         return False
-    if piped or no_pager:
-        return True
-    pager_grep = config.get("pager.grep")
-    if pager_grep is not None and pager_grep.lower() in GIT_FALSE:
-        return True
-    if pager_grep is not None and pager_grep.lower() not in GIT_BOOLEANS:
-        return False
-    return "core.pager" not in config
+    return git_pager_quiet(config, "grep", piped, found)
 
 
-def git_grep_config(directory: str) -> dict[str, str] | None:
-    """The `GIT_GREP_CONFIG_RE` keys git reads in `directory`, last value winning, or None when
-    the lookup fails. Unlike `git_read` this keeps `GIT_DIR` and its kin: the grep in the
-    command runs with this process's environment, so its config is the one read here."""
+def git_grep_config(directory: str, pattern: str = GIT_GREP_CONFIG_RE) -> dict[str, str] | None:
+    """The `pattern` keys git reads in `directory`, last value winning, or None when the lookup
+    fails. Unlike `git_read` this keeps `GIT_DIR` and its kin: the git in the command runs with
+    this process's environment, so its config is the one read here."""
     import subprocess
 
     try:
         proc = subprocess.run(
-            ["git", "--no-pager", "-C", directory, "config", "--get-regexp", GIT_GREP_CONFIG_RE],
+            ["git", "--no-pager", "-C", directory, "config", "--get-regexp", pattern],
             capture_output=True, text=True, timeout=2,
         )
     except (OSError, subprocess.SubprocessError):
@@ -1667,6 +1782,10 @@ def selftest_exec_and_guard_tests() -> list[str]:
             (f"python3 {suite}", f"GUARDTEST {suite}"),
             (f"python3 {suite} --replay /tmp/x.jsonl", f"GUARDTEST {suite}"),
             (f"cd {home_guard} && python3 check_background_tails.py", "GUARDTEST check_background_tails.py"),
+            # The refused command: a `~` cd target, a relative suite, and a git status and diff.
+            ("cd ~/.config/cupcake && git status --short && git diff --stat && timeout 28 "
+             "python3 tests/check_background_tails.py | tail -2",
+             "GUARDTEST tests/check_background_tails.py"),
             (f"{suite}", f"EXEC-GUARDTEST\t{suite}\t{suite}"),
             (f"cp /tmp/p.py {suite}; python3 {suite}", f"UNKNOWN {suite} a write-capable tool"),
         ]:
@@ -1740,6 +1859,11 @@ def selftest_guard_worktrees() -> list[str]:
                 # The command refused on 2026-11-26, both halves of it.
                 (f"cd {wt} && git rev-parse HEAD && timeout 25 python3 {suite} 2>&1 | tail -3",
                  f"GUARDTEST {suite}"),
+                # A git status and diff beside it: the shape refused for the two gits alone.
+                (f"cd {wt} && git status --short && git diff --stat && timeout 28 python3 {suite} | tail -2",
+                 f"GUARDTEST {suite}"),
+                (f"cd {wt} && git status -sb && git diff --cached --stat=80 -- tests | cat && python3 {suite}",
+                 f"GUARDTEST {suite}"),
             ]
             for command, want in admitted:
                 got = judge(command, "/")
@@ -1756,13 +1880,54 @@ def selftest_guard_worktrees() -> list[str]:
                 # A git that can rewrite the suite still marks the command.
                 (f"cd {wt} && git checkout -- {suite} && python3 {suite}",
                  f"UNKNOWN {suite} a write-capable tool"),
+                # An uncommitted file stays scanned with a git status before it.
+                (f"cd {wt} && git status --short && python3 tests/{os.path.basename(loose)}",
+                 "WRITES tests/"),
+                # A diff option that writes a file, or runs a program, marks the command.
+                (f"cd {wt} && git diff --output={suite} && python3 {suite}",
+                 f"UNKNOWN {suite} a write-capable tool"),
+                (f"cd {wt} && git diff --ext-diff && python3 {suite}",
+                 f"UNKNOWN {suite} a write-capable tool"),
+                (f"cd {wt} && git status -sO && python3 {suite}",
+                 f"UNKNOWN {suite} a write-capable tool"),
             ]
-            for command, want in refused:
+
+            def refuses(command: str, want: str | None) -> None:
                 got = judge(command, "/")
                 if any(line.startswith("GUARDTEST") for line in got):
                     failures.append(f"{command!r}: expected no GUARDTEST, got {got}")
                 elif want is not None and not any(line.startswith(want) for line in got):
                     failures.append(f"{command!r}: expected {want!r}, got {got}")
+
+            for command, want in refused:
+                refuses(command, want)
+            # Config that makes status or diff run a program, and a submodule, mark them too.
+            status_cmd = f"cd {wt} && git status --short && python3 {suite}"
+            diff_cmd = f"cd {wt} && git diff --stat && python3 {suite}"
+            marked = f"UNKNOWN {suite} a write-capable tool"
+            for key, value in [
+                ("core.fsmonitor", "touch /nonexistent/x"),
+                ("filter.x.clean", "cat"),
+                ("diff.external", "cat"),
+                ("pager.status", "cat"),
+                ("pager.diff", "cat"),
+            ]:
+                git("-C", guard, "config", key, value)
+                for command in (status_cmd, diff_cmd):
+                    if key.startswith("pager.") and key[6:] not in command:
+                        continue
+                    refuses(command, marked)
+                git("-C", guard, "config", "--unset", key)
+            git("-C", guard, "config", "core.fsmonitor", "false")
+            for command in (status_cmd, diff_cmd):
+                got = judge(command, "/")
+                if f"GUARDTEST {suite}" not in got:
+                    failures.append(f"{command!r} with core.fsmonitor=false: expected GUARDTEST, got {got}")
+            git("-C", guard, "config", "--unset", "core.fsmonitor")
+            with open(os.path.join(wt, ".gitmodules"), "w", encoding="utf-8") as handle:
+                handle.write("")
+            refuses(status_cmd, marked)
+            os.remove(os.path.join(wt, ".gitmodules"))
     except (OSError, subprocess.SubprocessError) as err:
         failures.append(f"guard worktree fixture: {type(err).__name__}: {err}")
     finally:

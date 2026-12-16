@@ -82,6 +82,8 @@ import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_mem  # noqa: E402  MemAvailable from /proc/meminfo text, local and the remote probe's
 REPO_ROOT = HERE.parent
 #: The main tree, when this checkout is one of its worktrees (`.worktrees/<name>` or
 #: `.claude/worktrees/<name>`); the board cache is shared between them.
@@ -1228,16 +1230,10 @@ SCOPE_PROPERTIES = f"-p MemoryMax={SHARD_MEMORY_BYTES} -p MemorySwapMax=0 -p OOM
 CAPACITY_PROBE = "grep '^MemAvailable:' /proc/meminfo; nproc"
 
 
-def meminfo_available(text: str) -> int | None:
-    """`MemAvailable` in bytes from `/proc/meminfo` text, or None when it has no such line."""
-    m = re.search(r"^MemAvailable:\s+(\d+) kB$", text, re.M)
-    return int(m[1]) * 1024 if m else None
-
-
 def parse_capacity(text: str) -> tuple[int, int] | None:
     """(available bytes, cores) from `CAPACITY_PROBE`'s output."""
     lines = text.strip().splitlines()
-    available = meminfo_available(text)
+    available = er_mem.parse_mem_available(text)
     if available is None or not lines or not lines[-1].strip().isdigit():
         return None
     return available, int(lines[-1])
@@ -1268,7 +1264,7 @@ def plan_shards(where: str, requested: int, capacity: tuple[int, int] | None,
 def local_capacity() -> tuple[tuple[int, int] | None, str]:
     """(this machine's (available bytes, cores), or None and why it could not be read)."""
     try:
-        available = meminfo_available(Path("/proc/meminfo").read_text())
+        available = er_mem.parse_mem_available(Path("/proc/meminfo").read_text())
     except OSError as e:
         return None, f"cannot read /proc/meminfo ({e})"
     if available is None:
@@ -1461,7 +1457,12 @@ def run_remote_shards(host: str, py: str, jobs: int, cache: Path, subset: Path |
             failed += 1
             print(f"remote {host}: shard {i} {outcome}; the weapons it had not finished are left to the "
                   f"local pass (see {cache}/shard-{i}.log)", flush=True)
-    rsync([f"{host}:{cache}/", f"{cache}/"])
+    try:
+        rsync([f"{host}:{cache}/", f"{cache}/"])
+    except SystemExit as copy_back:
+        # A host that dropped off mid-run keeps its results; the local pass computes them instead.
+        print(f"remote {host}: {copy_back}; the local pass computes what did not come back", flush=True)
+        failed = jobs
     for f in cache.glob("*.json"):
         if f.name.startswith(("opened-", "subset")):
             continue
@@ -1504,7 +1505,12 @@ def generate(jobs: int, partial: bool = False, build: str | None = None,
             else:
                 scoped, how = remote_scope_works(host)
                 print(how, flush=True)
-                if run_remote_shards(host, py, granted, cache, subset, scoped):
+                try:
+                    remote_failed = run_remote_shards(host, py, granted, cache, subset, scoped)
+                except SystemExit as copy_up:
+                    print(f"remote {host}: {copy_up}; computing here", flush=True)
+                    remote_failed = granted
+                if remote_failed:
                     print(f"remote {host}: a shard failed; the local pass computes what is missing", flush=True)
     local_jobs = 0
     if not partial:
@@ -1828,7 +1834,6 @@ def shard_selftest() -> None:
     """The shard grant on fake capacities, zerk's of 2026-10-13 among them, and the wrapper a
     remote shard runs under."""
     zerk = "MemTotal:       15728640 kB\nMemFree:          401204 kB\nMemAvailable:    7340032 kB\n"
-    assert meminfo_available(zerk) == 7 * GIB and meminfo_available("MemTotal: 1 kB\n") is None
     assert parse_capacity("MemAvailable:    7340032 kB\n12\n") == (7 * GIB, 12)
     assert parse_capacity("12\n") is None and parse_capacity("MemAvailable: 7340032 kB\n") is None
     # zerk: 15 GiB, about 7 available, 12 cores, 6 requested.

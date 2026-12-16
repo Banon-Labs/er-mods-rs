@@ -31,9 +31,6 @@ pub(crate) const PENDING_WRAP_MAX_TICKS: usize = 4;
 
 /// Selection moves with no key/pad/wheel behind them, i.e. the pointer; diagnostic only.
 pub(crate) static SAVE_PICKER_POINTER_CURSOR_MOVES: AtomicUsize = AtomicUsize::new(0);
-/// Times the grid scrolled its own view during a select and had to be put back.
-#[allow(dead_code)] // Retained: Picker diagnostic counter, beside the sibling counters that are live.
-pub(crate) static SAVE_PICKER_GRID_VIEW_RESTORES: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static SAVE_PICKER_GRID_GEOMETRY_LOGGED: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) static SAVE_PICKER_SET_CURSOR_ORIG: AtomicUsize = AtomicUsize::new(0);

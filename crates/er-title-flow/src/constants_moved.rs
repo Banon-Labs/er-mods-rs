@@ -51,8 +51,6 @@ pub const TITLE_OWNER_SCAN_ALIGNMENT: usize = core::mem::align_of::<usize>();
 pub const TITLE_OWNER_SCAN_MAX_ADDRESS: usize =
     (true as usize) << (usize::BITS as usize - (u16::BITS as usize + true as usize));
 
-pub const TITLE_OWNER_TRACE_LIMIT: usize = TraceSampleLimit::Value64 as usize;
-
 /// How many `title_owner` calls to skip between full-memory owner scans.
 ///
 /// The owner scan walks every committed region via `VirtualQuery`; running it
@@ -66,10 +64,6 @@ pub const TITLE_OWNER_SCAN_COUNTDOWN_STEP: usize = true as usize;
 pub const TITLE_OWNER_SCAN_COUNTDOWN_READY: usize = usize::MIN;
 
 pub const TITLE_MENU_JOB_WAIT_RVA: usize = MenuTraceRva::MenuJobWait as usize;
-
-/// Legacy native-autoload startup delay is a diagnostic tick throttle only; product autoload
-/// phases must use semantic predicates plus wall-clock fail-safe deadlines, never frame budgets.
-pub const TITLE_NATIVE_JOB_MIN_TICK: u64 = 170;
 
 pub const MEM_COMMIT_NUMERIC: u32 = 0x1000;
 
@@ -93,23 +87,11 @@ pub const TITLE_OWNER_MAX_STATE: i32 = TitleStepState::Finish as i32;
 
 pub const TITLE_NATIVE_JOB_NOT_CALLED: usize = false as usize;
 
-pub const TITLE_TRACE_SEQUENCE_INCREMENT: usize = 1;
-
-pub const TITLE_NATIVE_JOB_TASK_DATA_ZERO: u8 = false as u8;
-
-pub const TITLE_NATIVE_JOB_TASK_DATA_BYTES: usize = core::mem::size_of::<TitleNativeJobTaskData>();
-
-pub const TITLE_NATIVE_JOB_FRAME_DELTA_NUMERATOR: f32 = true as u8 as f32;
-
-pub const TITLE_NATIVE_JOB_FRAME_RATE: f32 = TitleNativeJobTiming::FrameRate as u32 as f32;
-
 pub const TITLE_NATIVE_JOB_DELTA_OFFSET_START: usize =
     core::mem::offset_of!(TitleNativeJobTaskData, frame_delta);
 
 pub const TITLE_NATIVE_JOB_DELTA_OFFSET_END: usize =
     TITLE_NATIVE_JOB_DELTA_OFFSET_START + core::mem::size_of::<f32>();
-
-pub const TITLE_NATIVE_JOB_CALLED_VALUE: usize = true as usize;
 
 /// Clamp range for the speedup factor.
 pub const TITLE_ANIM_SPEEDUP_MIN: f32 = 1.0;
@@ -350,31 +332,6 @@ pub const ONLINE_DISABLE_EXPECTED_FIRST: u8 = 0x48;
 /// bytes followed by the next function, so a 3-byte stub is self-contained).
 pub const ONLINE_DISABLE_STUB: [u8; 3] = [0x31, 0xc0, 0xc3];
 
-/// The three bytes `ONLINE_DISABLE_STUB` overwrites, so the getter can be put back.
-///
-/// `48 8b 05` opens `mov rax, [rip+disp32]`, the first instruction of
-/// `GameMan::IsOnlineMode`. Read out of `eldenring-deobf-1.17.2.bin` at `0x67b330`, where the whole
-/// function is `48 8b 05 71 56 6f 03  0f b6 80 c8 0b 00 00  c3` -- load the `GameMan` pointer,
-/// `movzx eax, byte ptr [rax+0xbc8]`, return. Only the first three bytes are ever written, so the
-/// rest of the function is still intact underneath the stub and restoring these three is the whole
-/// undo.
-///
-/// # Why anything wants it back
-///
-/// Forcing the getter to 0 puts every one of its consumers on the offline branch, and the vanilla
-/// multiplayer items are among them: with `IsOnlineMode` false the game refuses the *use* action on
-/// the Bloody Finger, the Festering Bloody Finger and the rest, exactly as it does for a player who
-/// chose `Play Offline`. That is correct while an autoload is carrying the player through the title
-/// with no login, and wrong the moment they are in a world and want those items. So the patch is
-/// applied for the boot and lifted after it.
-///
-/// The getter is at `0x67b330` on 2.7.2.0 (`0x67a030` on 1.16.2).
-// Not a prologue: these are the three bytes the boot patch overwrote, kept so lifting it can put
-// the getter back. They are the head of `mov rax, [rip+disp32]`, and the displacement that follows
-// is never rewritten -- so restoring them is a memcpy of what was already there, not a detour being
-// assembled. `check-prologue-bytes.py` reads this line.
-pub const ONLINE_DISABLE_ORIGINAL: [u8; 3] = [0x48, 0x8b, 0x05];
-
 /// Sign-in force (cold save-load gate). The SaveLoad2 storage-select op ctor (1.16.1 dump 0x14240f1b0)
 /// creates its runnable only if the sign-in check returns true and the user index is <= 3; cold
 /// (no signed-in user) both fail, so the op is null and the load FSM parks at the saveState wall. Patch
@@ -446,8 +403,6 @@ pub const MENU_JOB_QUEUE_READY_RVA: u32 = 0x7aa560;
 /// 0x143d6f830 / 0x143d6ec60 (1.16.2 0x143d687a0 / 0x143d67bd0); read them to see if the poke is safe (already built) or
 /// if the job machine will deref null.
 pub const RESMGR_STREAM_ENABLE_B7C1_OFFSET: usize = 0xb7c1;
-
-pub const STREAMING_DRIVER_SINGLETON_RVA: usize = 0x3d83118;
 
 /// World-resource manager chain for STEP_WorldResWait residency (1.16.2 0x14066d3e0):
 /// resmgr = [[MoveMapStep+0xf0]+0x10]; loaded-block count = [resmgr+0xb3140].
@@ -596,17 +551,6 @@ pub const GX_DRAW_CONTEXT_SINGLETON_RVA: usize = TitleSessionRva::GxDrawContextS
 
 /// Alias of the `CSMenuMan` singleton; the name is kept for its call sites.
 pub const TITLE_INPUT_MANAGER_RVA: usize = er_game_base::rva::CS_MENU_MAN_GLOBAL_RVA;
-
-/// Pure-observe snapshot interval (game-task ticks). Logs the title->menu->load state
-/// every N ticks with no forcing, to capture what the real button press does.
-pub const OBSERVE_INTERVAL: u64 = 10;
-
-/// Observe change-detection: log a snapshot only when the packed signature changes
-/// (full granularity, minimal file I/O). Multiplier for the rolling signature.
-pub const OBSERVE_SIG_MULT: i64 = er_game_base::fnv1a::FNV1A64_PRIME as i64;
-
-pub static OBSERVE_LAST_SIG: std::sync::atomic::AtomicI64 =
-    std::sync::atomic::AtomicI64::new(i64::MIN);
 
 /// `CS::MenuJobQueue::PushBackJob` (2.7.2.0 entry `0x1407aa580`; 1.16.2 deobf `0x1407a9250` --
 /// prologue-grounded vs eldenring-deobf.bin:
@@ -782,12 +726,6 @@ pub static OWN_STEPPER_SLOT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(OWN_STEPPER_SLOT_NONE);
 
 pub static OWN_STEPPER_PHASE: AtomicUsize = AtomicUsize::new(OWN_STEPPER_PHASE_MENU);
-
-pub static OBSERVE_MENU_OPEN_EMITTED: AtomicUsize = AtomicUsize::new(OBSERVE_MARKER_NOT_EMITTED);
-
-pub const OBSERVE_MARKER_NOT_EMITTED: usize = 0;
-
-pub const OBSERVE_MARKER_EMITTED: usize = 1;
 
 pub static OWN_STEPPER_BASE: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 
@@ -1415,8 +1353,6 @@ pub const TITLE_STEP_GAME_STEP_WAIT: i32 = TitleStepState::GameStepWait as i32;
 
 pub const TITLE_OWNER_JOB_OFFSET: usize = core::mem::offset_of!(TitleOwnerLayout, load_job);
 
-pub const TITLE_JOB_OBSERVE_TICK_INTERVAL: u64 = 30;
-
 #[cfg(windows)]
 pub const FORCE_PLAY_GAME_SET_SAVE_SLOT_RVA: usize = er_save_loader::SET_SAVE_SLOT_RVA as usize;
 
@@ -1488,16 +1424,6 @@ pub const INPUTMGR_BITMAP_90_OFFSET: usize = 0x90;
 
 pub const MENU_EVENT_PRESSED_BIT: u8 = true as u8;
 
-pub const MENU_EVENT_CONFIRM_3D: usize = MenuEventId::Confirm as usize;
-
-/// AUTO-confirm (observe natural flow past the modal): tap Confirm on a SET/GAP cycle slow enough
-/// that the connection-error modal (which appears ~90 frames after the press) gets its own tap.
-pub const AUTO_CONFIRM_CYCLE_FRAMES: u64 = 120;
-
-pub const AUTO_CONFIRM_SET_FRAMES: u64 = 3;
-
-pub const AUTO_CONFIRM_LOG_INTERVAL: u64 = 60;
-
 // ===== moved verbatim from crates/er-quickload/src/constants/system_quit.rs =====
 
 /// XINPUT_GAMEPAD.wButtons D-pad Down bit (the menu "move down" gamepad input).
@@ -1522,15 +1448,6 @@ pub const MSGBOX_LATCH_BYTE_MASK: usize = u8::MAX as usize;
 /// so the dismiss reliably fires within the runtime window.
 pub const DISMISS_MIN_TICK: u64 = 120;
 
-/// Sentinel logged when GameMan is null so the field could not be read.
-pub const ARM_PROBE_FIELD_ABSENT: i64 = -1;
-
-/// PlayGame load-pair target block, bound to upstream `GameMan::move_map_target`
-/// (audit-confirmed equal to the hand-decoded 0x14).
-#[cfg(windows)]
-pub const FORCE_PLAY_GAME_GM_LOAD_VALUE_14_OFFSET: usize =
-    core::mem::offset_of!(GameMan, move_map_target);
-
 /// SelectBot selection-injection lane (runs 300/301 static decode; the code addresses in this
 /// paragraph are 1.16.2's). The SimpleTitleStep MenuLoop pump 0xb0a5e0 parses a serialized SelectBot stream
 /// keyed by "CSEzSelectBot.MoveMapListStep" into owner+0x130 (parsed selection)
@@ -1544,10 +1461,6 @@ pub const SELECTBOT_OWNER_TITLE_QUEUE_128_OFFSET: usize = 0x128;
 
 pub const SELECTBOT_OWNER_PARSED_SELECTION_130_OFFSET: usize = 0x130;
 
-pub const SELECTBOT_REGISTRY_GLOBAL_RVA: usize = 0x3d8e400;
-
-pub const SELECTBOT_LOAD_GATE_RVA: usize = TITLE_ACCEPT_LATCH_RVA;
-
 /// The MenuLoop pump (1.16.2 0xb0a5e0) sets `[input_manager+0x6b0]=1` near its entry
 /// (`mov rax,[0x143d6b7b0]; mov byte [rax+0x6b0],1` at 1.16.2 0xb0a64d) every frame it
 /// executes. Sampling this byte tells us whether the outer SimpleTitleStep is
@@ -1557,14 +1470,6 @@ pub const SELECTBOT_LOAD_GATE_RVA: usize = TITLE_ACCEPT_LATCH_RVA;
 pub const SELECTBOT_INPUT_MANAGER_GLOBAL_RVA: usize = er_game_base::rva::CS_MENU_MAN_GLOBAL_RVA;
 
 pub const SELECTBOT_PUMP_RAN_FLAG_OFFSET: usize = 0x6b0;
-
-/// Title-accept lever. Static RE shows inner MenuJobWait (state 10, 0xb0efd0; 1.16.2 0xb0d400)
-/// advances to state 11 (Finish) iff the global byte `[0x143d8c740]` (1.16.2 `[0x143d856a0]`, ==
-/// `SELECTBOT_LOAD_GATE_RVA`) is non-zero — it is the title-accept/"proceed"
-/// latch, not a load-downstream flag. We set it once, only while the inner owner
-/// is confirmed at MenuJobWait, to drive the native title-accept with zero input,
-/// then keep sampling to observe the cascade.
-pub const TITLE_STEP_MENU_JOB_WAIT_STATE: i32 = TITLE_STEP_MENU_JOB_WAIT;
 
 pub const TITLE_PROCEED_GATE_SET_VALUE: u8 = true as u8;
 
@@ -1603,13 +1508,6 @@ pub const INGAMESTEP_NEXT_STATE_OFFSET: usize = 0x4c;
 
 pub static TITLE_OWNER_PTR: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 
-pub static TITLE_OWNER_TRACE_COUNT: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
-
-pub static TITLE_NATIVE_JOB_CALLED: AtomicUsize = AtomicUsize::new(TITLE_NATIVE_JOB_NOT_CALLED);
-
-pub static TITLE_PROCEED_GATE_FIRED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// One-shot latch for the global-accept-byte (`TITLE_GLOBAL_ACCEPT_BYTE_RVA`) zero-input
 /// title-advance lever.
 pub static TITLE_ACCEPT_BYTE_GATE_FIRED: std::sync::atomic::AtomicBool =
@@ -1621,9 +1519,6 @@ pub static TITLE_ACCEPT_BYTE_GATE_FIRED: std::sync::atomic::AtomicBool =
 /// surfaces -- the first opens the menu, the second picks its first row -- and sharing one latch
 /// would mean the menu-open consumed the accept.
 pub static TITLE_COMMAND_LIST_ACCEPT_FIRED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-pub static NATIVE_AUTOLOAD_ARMED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub static TITLE_OWNER_SCAN_COUNTDOWN: AtomicUsize =
@@ -1708,9 +1603,6 @@ pub static TITLE_OWNER_SCAN_LAST_CANDIDATE: AtomicUsize =
 
 pub static TITLE_OWNER_SCAN_LAST_TABLE: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
-
-/// Max drain ticks (~ a generous loading-screen budget at 60fps) before giving up on the drain.
-pub const TFC_DRAIN_TICK_CAP: usize = 4096;
 
 /// Press-any-button node-update/builder RVA (2.7.2.0; 1.16.2 deobf 0x1407ad1c0, prologue
 /// re-confirmed in the 0x1407adxxx region, which is otherwise flagged unreliable).
@@ -2101,16 +1993,6 @@ pub struct TitleTopDialogLayout {
 
 // ----- from crates/er-quickload/src/constants/switch_liveness.rs -----
 
-/// Front-end menu event ids (verified): Confirm/OK, and the two vertical-move candidates (one is
-/// Down, one Up -- we inject both; only Down moves the cursor down, Up saturates at the top so it
-/// is harmless from Continue). We do not inject Confirm (stage 2 invokes d180's functor instead).
-#[repr(usize)]
-pub enum MenuEventId {
-    MoveA = 0x00,
-    Confirm = 0x3d,
-    MoveB = 0x45,
-}
-
 // ----- from crates/er-quickload/src/constants.rs (autoload/title-flow slice) -----
 
 /// Sentinel for a MinHook trampoline slot that has not been filled yet.
@@ -2120,7 +2002,7 @@ pub const HOOK_ORIGINAL_UNSET: usize = 0;
 /// image base.
 #[repr(usize)]
 pub enum RuntimeGlobalRva {
-    NowLoadingSingleton = 0x3d67f48,
+    NowLoadingSingleton = er_game_base::rva::NOW_LOADING_SINGLETON_RVA,
     FakeLoadingScreenSingleton = 0x3d7b8f8,
     CsGraphicsSingleton = 0x3d78cd8,
     RendManSingleton = 0x3d82150,
@@ -2131,7 +2013,7 @@ pub enum RuntimeGlobalRva {
     /// SaveLoad2 region (1.16.2 `0x14240a...`, alongside requestLoad).
     SaveLoad2SlSystemImpl = 0x485a0b8,
     IoDeviceSingleton = 0x4590430,
-    DluidInputManager = 0x4864d48,
+    DluidInputManager = er_game_base::rva::DLUID_SINGLETON_RVA,
 }
 
 // ----- from crates/er-quickload/src/constants/render_handoff.rs -----

@@ -48,6 +48,18 @@ test_reason_for_late_encoding_says_the_turn_may_end if {
 test_reason_for_unencoded_turn if {
 	some r in reasons(unencoded)
 	contains(r, "ended without encoding it")
+	contains(r, "scripts/hooks/pre-commit")
+}
+
+# A correction about what code may contain is encoded as a check the pre-commit hook runs, with its
+# --selftest; the reason says so beside the .cupcake and AGENTS.md forms, and quotes the user.
+test_reason_names_the_pre_commit_form if {
+	some r in reasons(instance_first)
+	contains(r, "what code may contain")
+	contains(r, "called from scripts/hooks/pre-commit")
+	contains(r, "--selftest")
+	contains(r, "prevent its future commits through some pre-commit")
+	contains(r, "a guard plus tests under .cupcake/")
 }
 
 test_halt_on_object_signal if {
