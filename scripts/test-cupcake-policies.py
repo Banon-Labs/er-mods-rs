@@ -918,6 +918,9 @@ def run_worktree_branches_signal_checks() -> None:
     build_other_repo_fixture()
     env = {k: v for k, v in os.environ.items()
            if k != "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE" and not k.startswith("GIT_")}
+    # The signal's 2.5 s reader timeout falls back to this checkout's listing alone, which a loaded
+    # pre-push hit once and reported as a missing block; these checks test the reader, not its speed.
+    env["CUPCAKE_WORKTREE_BRANCHES_TIMEOUT"] = "20"
 
     def signal(command: str, extra: dict[str, str] | None = None) -> str:
         result = starved_or_hung.run(
@@ -1220,6 +1223,22 @@ def guard_test_suite_cases() -> list[PolicyCase]:
         return []
     return [
         PolicyCase("allow-committed-guard-test-suite", f"python3 {GUARD_TEST_SUITE}", True),
+        # Refused for its `git status` and `git diff`: a `~` cd into the guard repo, then the
+        # suite by its relative path.
+        PolicyCase(
+            "allow-guard-test-suite-after-git-status-and-diff",
+            f"cd ~/.config/cupcake && git status --short && git diff --stat && timeout 28 "
+            f"python3 tests/{GUARD_TEST_SUITE.name} | tail -2",
+            True,
+        ),
+        # A diff that writes the suite keeps the refusal.
+        PolicyCase(
+            "deny-guard-test-suite-after-git-diff-output",
+            f"cd ~/.config/cupcake && git diff --output=tests/{GUARD_TEST_SUITE.name} && "
+            f"python3 tests/{GUARD_TEST_SUITE.name}",
+            False,
+            "python file write from Bash",
+        ),
         # The same file is scanned like any other script when the command could rewrite it.
         PolicyCase(
             "deny-guard-test-suite-beside-a-write-tool",
