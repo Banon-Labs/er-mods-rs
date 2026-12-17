@@ -394,7 +394,12 @@ A correction is encoded for future agents before the instance is touched (user d
 agents first"). When the user's message corrects how you work, the turn's first change is a guard
 plus tests under `.cupcake/`, or an AGENTS.md entry where a guard is impossible,
 made directly or by an agent whose brief names those paths; reads may come first, and the fix to the
-instance comes after. If nothing can carry it, the closing message says why. The UserPromptSubmit
+instance comes after. A `SendMessage` to an agent launched earlier in the session with such a brief
+counts as that launch does, so a follow-up of the same correction can go to the agent already
+encoding it (session 1c016547: the user's "I challenged you because i hoped you would address an
+issue instead of re-iterating the issue that I presented" was halted when it was sent to the agent
+changing `no_negated_opener.rego`); a `SendMessage` to any other agent is an action on the instance.
+If nothing can carry it, the closing message says why. The UserPromptSubmit
 policy `.cupcake/policies/claude/correction_encoded_first_reminder.rego` (signal
 `.cupcake/signals/user_prompt_correction.sh`) flags the correction when it is typed, and the Stop
 guard `.cupcake/policies/claude/correction_encoded_first.rego` (signal

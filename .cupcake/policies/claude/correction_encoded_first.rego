@@ -24,7 +24,9 @@
 #     scripts/test-cupcake-*.py, scripts/test-*-signal.py, scripts/hooks/pre-commit, or a check
 #     script that pre-commit hook runs (named in the hook's code on disk, or by this turn's edit of
 #     it), or an agent launch whose brief names one of those paths or the hook (a bare "guard" or
-#     "policy" with no path does not count). The pre-commit forms are there for a correction about
+#     "policy" with no path does not count), or a SendMessage to an agent the session launched with
+#     such a brief, at any point before (session 1c016547: a follow-up of a correction added to the
+#     scope of the agent already encoding it). The pre-commit forms are there for a correction about
 #     what code may contain; user words: "I expect that if I correct you, and its a correction for
 #     future, that we prevent its future commits through some pre-commit". The guard does not tell
 #     such a correction from one about how the agent works, so it accepts every form for both and

@@ -38,9 +38,12 @@ Two halves live here so the UserPromptSubmit reminder and the Stop guard cannot 
                                             scripts/test-*-signal.py, scripts/hooks/pre-commit or a
                                             check script that hook runs (`precommit_wired`), or an
                                             Agent launch whose brief names one of those paths or
-                                            the hook;
+                                            the hook, or a SendMessage to an agent the session
+                                            launched with such a brief (`encoding_agents`, read
+                                            from the whole transcript);
                              instance    -- any other Edit/Write, a Bash that is not read-only,
-                                            SendMessage, TaskStop, or any other Agent launch;
+                                            any other SendMessage, TaskStop, or any other Agent
+                                            launch;
                              neutral     -- reads (Read, Grep, ListAgents, ToolSearch, read-only Bash).
                            It halts when an instance action came before the first enforcement action,
                            or when the turn ended with no enforcement action at all -- unless the
@@ -442,6 +445,52 @@ ENFORCEMENT_BRIEF_RE = re.compile(
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 AGENT_TOOLS = ("Agent", "Task", "Workflow")
 STOP_TOOLS = ("TaskStop", "KillShell", "KillBash")
+
+
+def _brief(inp: dict) -> str:
+    return " ".join(str(inp.get(k) or "") for k in ("description", "prompt", "script", "name"))
+
+
+# A SendMessage to an agent the session launched to encode a correction carries on that encoding, so
+# it counts as the launch did. Session 1c016547: agent a9d95fb04f5533b32 was launched with a brief
+# naming .cupcake/policies/claude/no_negated_opener.rego; the user then sent a follow-up of the same
+# correction ("I challenged you because i hoped you would address an issue instead of re-iterating
+# the issue that I presented"), the turn's first change was a SendMessage adding it to that agent's
+# scope, and this guard halted on it as an instance action. A SendMessage to any other agent stays an
+# instance action. The launch may sit anywhere earlier in the session, so `judge_transcript` reads
+# the whole transcript for it, not only the turn.
+_LAUNCH_LINE_RE = re.compile(r'"name":\s*"(?:Agent|Task)"|agentId')
+
+
+def encoding_agents(events: list[dict]) -> set[str]:
+    """The ids, and launch `name`s, of the agents the main session launched with a brief that names an
+    enforcement path (`ENFORCEMENT_BRIEF_RE`). An id is read from the launch's own tool_result
+    (`agentId: <id>`), the one place the harness names it."""
+    pending: dict[str, str] = {}  # Agent tool_use id -> its launch `name`, for an encoding brief
+    found: set[str] = set()
+    for ev in events:
+        if ev.get("type") not in ("assistant", "user") or ev.get("isSidechain"):
+            continue
+        content = (ev.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and block.get("name") in ("Agent", "Task"):
+                inp = _tool_input(block)
+                if ENFORCEMENT_BRIEF_RE.search(_brief(inp)):
+                    pending[str(block.get("id") or "")] = str(inp.get("name") or "")
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in pending:
+                name = pending.pop(block["tool_use_id"])
+                if block.get("is_error"):
+                    continue
+                ids = scan.AGENT_ID_RE.findall(scan._result_text(block))
+                if ids:
+                    found.add(ids[0])
+                    if name:
+                        found.add(name)
+    return found
 
 # --- read-only Bash --------------------------------------------------------------------------------
 # The measured turn's two checks were a `for` loop over two checkouts running a `python3 -c` read,
@@ -1005,20 +1054,23 @@ def _tool_input(block: dict) -> dict:
     return inp if isinstance(inp, dict) else {}
 
 
-def classify(block: dict, wired: set[str] | frozenset[str] = frozenset()) -> str:
+def classify(block: dict, wired: set[str] | frozenset[str] = frozenset(),
+             encoders: set[str] | frozenset[str] = frozenset()) -> str:
     """'enforcement', 'instance' or 'neutral' for one tool_use block. `wired` is
-    `precommit_wired`'s set: an edit of a check script the pre-commit hook runs is enforcement."""
+    `precommit_wired`'s set: an edit of a check script the pre-commit hook runs is enforcement.
+    `encoders` is `encoding_agents`'s set: a SendMessage to one of those agents is enforcement."""
     name = str(block.get("name") or "")
     inp = _tool_input(block)
     if name in WRITE_TOOLS:
         path = str(inp.get("file_path") or inp.get("notebook_path") or "")
         return "enforcement" if ENFORCEMENT_PATH_RE.search(path) or path in wired else "instance"
     if name in AGENT_TOOLS:
-        brief = " ".join(str(inp.get(k) or "") for k in ("description", "prompt", "script", "name"))
-        return "enforcement" if ENFORCEMENT_BRIEF_RE.search(brief) else "instance"
+        return "enforcement" if ENFORCEMENT_BRIEF_RE.search(_brief(inp)) else "instance"
     if name == "Bash":
         return "neutral" if bash_is_read_only(inp.get("command")) else "instance"
-    if name == "SendMessage" or name in STOP_TOOLS:
+    if name == "SendMessage":
+        return "enforcement" if str(inp.get("to") or "") in encoders else "instance"
+    if name in STOP_TOOLS:
         return "instance"
     return "neutral"
 
@@ -1088,8 +1140,9 @@ def latest_typed_prompt(lines: list[str]) -> tuple[int, str] | None:
     return None
 
 
-def judge(prompt: str, span: list[dict]) -> dict | None:
-    """The halt facts for the turn that `prompt` opened, whose events are `span`, or None."""
+def judge(prompt: str, span: list[dict], earlier: list[dict] | None = None) -> dict | None:
+    """The halt facts for the turn that `prompt` opened, whose events are `span`, or None. `earlier`
+    holds the session's events before the prompt, read only for `encoding_agents`."""
     said = correction(prompt)
     if not said:
         return None
@@ -1105,6 +1158,7 @@ def judge(prompt: str, span: list[dict]) -> dict | None:
         if isinstance(block, dict) and block.get("type") == "tool_use"
     ]
     wired = precommit_wired(blocks)
+    encoders = encoding_agents((earlier or []) + span)
     for ev in span:
         if _halt_feedback(ev):
             halted_at = order
@@ -1121,7 +1175,7 @@ def judge(prompt: str, span: list[dict]) -> dict | None:
             if block.get("type") != "tool_use":
                 continue
             closing = ""  # prose before a tool call is not the closing message
-            kind = classify(block, wired)
+            kind = classify(block, wired, encoders)
             if kind == "enforcement" and first_enforcement is None:
                 first_enforcement = order
             elif kind == "instance" and first_instance is None:
@@ -1170,6 +1224,16 @@ def judge_transcript(path: str) -> str:
     index, prompt = found
     if not correction(prompt):
         return ""
+    earlier: list[dict] = []
+    for line in lines[:index]:
+        if not _LAUNCH_LINE_RE.search(line):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            earlier.append(ev)
     span: list[dict] = []
     for line in lines[index + 1:]:
         line = line.strip()
@@ -1181,7 +1245,7 @@ def judge_transcript(path: str) -> str:
             continue
         if isinstance(ev, dict):
             span.append(ev)
-    facts = judge(prompt, span)
+    facts = judge(prompt, span, earlier)
     return facts_line(facts) if facts else ""
 
 
@@ -1517,6 +1581,53 @@ def selftest() -> int:
           tool("Edit", file_path="/r/scripts/hooks/pre-commit", old_string="a", new_string="b"),
           say("Fixed, then encoded.")], "instance_first"),
     ]
+    # Session 1c016547: a SendMessage adding a follow-up correction to the scope of an agent launched,
+    # earlier in the session, with a brief naming a .cupcake path.
+    def launched(tool_id, agent_id, prompt, name=""):
+        inp = {"description": "d", "prompt": prompt, "run_in_background": True}
+        if name:
+            inp["name"] = name
+        return [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": tool_id, "name": "Agent", "input": inp}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tool_id,
+                 "content": [{"type": "text", "text": f"Async agent launched successfully.\nagentId: {agent_id} (internal ID)"}]}]}},
+        ]
+
+    encoder = launched("tu1", "a9d95fb04f5533b32",
+                       "Change .cupcake/policies/claude/no_negated_opener.rego so it halts ...")
+    other = launched("tu2", "a5494d0bcfda05de8", "Rank guard counter damage for every weapon")
+    named = launched("tu3", "a1111111111111111", "Edit scripts/cupcake_x.py so ...", name="neg-guard")
+    send = lambda to: tool("SendMessage", to=to, summary="s", message="Add the follow-up to your scope.")  # noqa: E731
+    earlier_turns = [
+        ("a SendMessage to an agent launched earlier with a .cupcake brief",
+         encoder, [send("a9d95fb04f5533b32"), tool("TaskStop", task_id="b1"), say("Added.")], None),
+        ("a SendMessage to an agent launched earlier with no enforcement brief",
+         encoder + other, [send("a5494d0bcfda05de8"), say("Added.")], "instance_first"),
+        ("a SendMessage to an agent never launched in the transcript",
+         encoder, [send("a4d14f2d4d71a5ba0"), say("Sent.")], "instance_first"),
+        ("a SendMessage by the launch name of an encoding agent",
+         named, [send("neg-guard"), say("Added.")], None),
+        ("a launch whose result is an error names no agent",
+         [encoder[0], {"type": "user", "message": {"content": [
+             {"type": "tool_result", "tool_use_id": "tu1", "is_error": True,
+              "content": "agentId: a9d95fb04f5533b32"}]}}],
+         [send("a9d95fb04f5533b32"), say("Sent.")], "instance_first"),
+        ("a sidechain launch is not the main session's",
+         [dict(ev, isSidechain=True) for ev in encoder], [send("a9d95fb04f5533b32"), say("Sent.")],
+         "instance_first"),
+    ]
+    for name, earlier, span, want in earlier_turns:
+        facts = judge(corr, span, earlier)
+        got = facts["verdict"] if facts else None
+        if got != want:
+            bad += 1
+            print(f"FAIL turn {name}: want {want} got {got}")
+    # The same encoding launch inside the turn, then a SendMessage to it, also counts.
+    if judge(corr, encoder + [send("a9d95fb04f5533b32"), say("Added.")]) is not None:
+        bad += 1
+        print("FAIL a launch in the turn followed by a SendMessage to it must not halt")
     if hook_scripts("# Install with: bash scripts/install-git-hooks.sh\nrun x python3 scripts/check-a.py\n") != {
         "scripts/check-a.py"
     }:
@@ -1531,7 +1642,7 @@ def selftest() -> int:
     if judge("run r10", [tool("Edit", file_path="/r/src/x.rs"), say("Done.")]) is not None:
         bad += 1
         print("FAIL a task prompt must never be judged")
-    total = len(prompts) + len(reads) + len(writes) + len(turns) + 2
+    total = len(prompts) + len(reads) + len(writes) + len(turns) + len(earlier_turns) + 3
     print(f"cupcake_correction_first selftest {'ok' if not bad else 'FAILED'} ({total - bad}/{total})")
     return 1 if bad else 0
 

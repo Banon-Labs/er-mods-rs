@@ -539,6 +539,20 @@ CASES = [
         "before the constant is fixed -- must NOT halt",
     ),
     Case(
+        "correction_send_to_encoding_agent.jsonl",
+        None,
+        "session 1c016547: a follow-up of a correction ('I challenged you because i hoped you would "
+        "address an issue ...') answered first by a SendMessage to the agent launched earlier with a "
+        "brief naming .cupcake/policies/claude/no_negated_opener.rego -- carries the encoding on, so "
+        "must NOT halt",
+    ),
+    Case(
+        "correction_send_to_other_agent.jsonl",
+        "Correction not encoded first",
+        "the same follow-up answered by a SendMessage to an agent whose brief names no enforcement "
+        "path -- an instance action, so it halts",
+    ),
+    Case(
         "correction_peer_handback.jsonl",
         None,
         "session 1c016547: a subagent's hand-back (isMeta, origin.kind peer) lands in a 'run r10' turn "
