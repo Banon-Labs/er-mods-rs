@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Wire the tail helper through the variable."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "It isn't hard-coded any more: kitty-tail-task.py reads the path from the variable, and its selftest passes."}]}}

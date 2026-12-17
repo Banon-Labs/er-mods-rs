@@ -35,6 +35,31 @@ test_reason_quotes_question_and_opener if {
 	contains(d.reason, "Nothing in the game changed.")
 }
 
+test_kind_nonevent_reads_like_no_kind if {
+	halts := guard.halt with input as stop_event("NEGOPENER|kind=nonevent|question=What does this mean to me?|opener=Nothing in the game changed.")
+	some d in halts
+	contains(d.reason, "something that did not happen")
+}
+
+concession := "NEGOPENER|kind=concession|question=How is that a valid reason?|opener=It isn't a valid reason."
+
+test_halt_on_concession if {
+	halts := guard.halt with input as stop_event(concession)
+	"ER-EFFECTS-NO-NEGATED-OPENER" in rule_ids(halts)
+}
+
+test_concession_reason_says_act_not_answer if {
+	halts := guard.halt with input as stop_event({"output": concession, "exit_code": 0})
+	some d in halts
+	contains(d.reason, "How is that a valid reason?")
+	contains(d.reason, "It isn't a valid reason.")
+	contains(d.reason, "A reply is not the right act")
+	contains(d.reason, "re-iterating the issue that I presented")
+	contains(d.reason, "Address the issue")
+	contains(d.reason, "First encode the correction")
+	not contains(d.reason, "something that did not happen")
+}
+
 test_no_halt_on_empty_signal if {
 	halts := guard.halt with input as stop_event("")
 	count(halts) == 0

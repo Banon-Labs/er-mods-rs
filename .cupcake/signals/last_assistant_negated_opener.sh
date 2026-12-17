@@ -5,7 +5,12 @@
 # what/how/why/which question by opening its closing message with Nothing or None, and the question
 # was not about change or absence:
 #
-#   NEGOPENER|question=..|opener=..
+#   NEGOPENER|kind=nonevent|question=..|opener=..
+#
+# or, when the prompt holds any question and the closing message opens by conceding or negating
+# the point ("It isn't ...", "That was not ..."):
+#
+#   NEGOPENER|kind=concession|question=..|opener=..
 #
 # A clean turn emits nothing (fail-open, like every neighbouring signal). The turn it was written
 # from (2026-11-10): "What does this mean to me?" answered by "Nothing in the game changed." -- a
