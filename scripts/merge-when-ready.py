@@ -6,7 +6,8 @@
 
 Run it with run_in_background. Each round it reads every PR still open (`gh pr view`, `gh pr
 checks`) and merges one that is open, not a draft, not in conflict with its base and whose checks
-all passed or were skipped, with `gh pr merge <N> --merge`, then runs `scripts/after-merge-cleanup.py
+all passed or were skipped (or that reports no checks in a repository with no GitHub Actions
+workflows, which will never report any), with `gh pr merge <N> --merge`, then runs `scripts/after-merge-cleanup.py
 <N>` to remove the worktree that held its branch. A PR merged by someone else gets the same cleanup;
 a PR closed without merging is dropped.
 
@@ -76,6 +77,7 @@ class Merger:
     failures: dict[int, int] = field(init=False, default_factory=dict)
     last_note: dict[int, str] = field(init=False, default_factory=dict)
     cleanup_kept: list[int] = field(init=False, default_factory=list)
+    repo_has_ci: bool | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         self.open_prs = list(dict.fromkeys(self.prs))
@@ -126,6 +128,31 @@ class Merger:
         self.out(f"PR #{pr}: gh pr checks exited {rc}: {se.strip() or so.strip()}")
         return None
 
+    def has_ci(self) -> bool | None:
+        """Whether the repository has any GitHub Actions workflow; None when gh could not say.
+
+        Read once per run and kept: the answer does not change while PRs wait. A failed read is
+        not kept, so the next round asks again; until then the PR waits as if CI were coming.
+        `actions/workflows` lists every workflow GitHub has registered for the repository, on any
+        branch, so a repository whose CI lives only on another branch still counts as having CI."""
+        if self.repo_has_ci is not None:
+            return self.repo_has_ci
+        # `gh api` takes no --repo; its `{owner}/{repo}` placeholders resolve from the cwd.
+        slug = self.repo or "{owner}/{repo}"
+        rc, so, se = self.run(["gh", "api", f"repos/{slug}/actions/workflows", "--jq", ".total_count"])
+        try:
+            count = int(so.strip()) if rc == 0 else None
+        except ValueError:
+            count = None
+        if count is None:
+            self.out(f"gh api actions/workflows exited {rc}: {se.strip() or so.strip()}")
+            return None
+        self.repo_has_ci = count > 0
+        if not self.repo_has_ci:
+            self.out(f"{self.repo or 'this repository'} has no GitHub Actions workflows; "
+                     "a PR with no checks counts as green")
+        return self.repo_has_ci
+
     def step(self, pr: int) -> int | None:
         """One look at one PR. An exit code ends the run; "done" removes it; None waits."""
         view = self.read(pr)
@@ -160,7 +187,7 @@ class Merger:
         if view.get("isDraft"):
             self.note(pr, "draft; waiting for it to be marked ready")
             return None
-        if not checks:
+        if not checks and self.has_ci() is not False:
             self.note(pr, "no checks reported yet")
             return None
         pending = sorted(c.get("name", "?") for c in checks if c.get("bucket") not in GREEN_BUCKETS)
@@ -209,11 +236,12 @@ class FakeGh:
     likewise; `merge[pr]` is the (rc, stderr) `gh pr merge` returns. A merge that succeeds makes
     later reads say `MERGED`."""
 
-    def __init__(self, views, checks=None, merge=None, cleanup_rc=0):
+    def __init__(self, views, checks=None, merge=None, cleanup_rc=0, workflows=(0, "3")):
         self.views = {k: list(v) for k, v in views.items()}
         self.checks = {k: list(v) for k, v in (checks or {}).items()}
         self.merge = merge or {}
         self.cleanup_rc = cleanup_rc
+        self.workflows = workflows  # (rc, stdout) of `gh api .../actions/workflows --jq .total_count`
         self.calls: list[list[str]] = []
         self.merged: set[int] = set()
 
@@ -226,6 +254,10 @@ class FakeGh:
         if argv[1] == str(CLEANUP):
             return self.cleanup_rc, f"cleanup {argv[2]}\n", ""
         assert argv[0] == "gh", argv
+        if argv[1] == "api":
+            assert argv[2].endswith("/actions/workflows") and argv[3:] == ["--jq", ".total_count"], argv
+            rc, so = self.workflows
+            return rc, so, "" if rc == 0 else "HTTP 502"
         verb, pr = argv[2], int(argv[3])
         if verb == "view":
             if pr in self.merged:
@@ -374,6 +406,48 @@ def selftest() -> int:
     fake = FakeGh({22: [_open(isDraft=True)] * 4 + [_open()]}, {22: [GREEN]})
     rc, lines, _ = _run(fake, [22])
     check("waiting note printed once", sum("draft" in line for line in lines) == 1, lines)
+
+    def api_calls(fake):
+        return [c for c in fake.calls if c[:2] == ["gh", "api"]]
+
+    # No checks reported in a repository that has workflows: it keeps waiting, merges nothing,
+    # and asks about the workflows once, not every round.
+    fake = FakeGh({23: [_open()] * 3 + [_open(isDraft=True, mergeable="CONFLICTING")]},
+                  workflows=(0, "5\n"))
+    rc, lines, sleeps = _run(fake, [23], repo="Banon-Labs/er-mods-rs")
+    check("no checks with workflows keeps waiting",
+          rc == EXIT_CONFLICT and sleeps == 3 and not merges(fake), (rc, sleeps, lines))
+    check("no checks with workflows notes the wait once",
+          sum("no checks reported yet" in line for line in lines) == 1, lines)
+    check("workflows are read once and cached", len(api_calls(fake)) == 1, api_calls(fake))
+    check("workflows query names the repo",
+          api_calls(fake) == [["gh", "api", "repos/Banon-Labs/er-mods-rs/actions/workflows",
+                               "--jq", ".total_count"]], api_calls(fake))
+
+    # No checks in a repository with no workflows (Banon-Labs/cupcake-config): it merges.
+    fake = FakeGh({24: [_open()]}, workflows=(0, "0\n"))
+    rc, lines, sleeps = _run(fake, [24], repo="Banon-Labs/cupcake-config")
+    check("no checks without workflows merges", rc == EXIT_OK and sleeps == 0
+          and merges(fake) == [["gh", "pr", "merge", "24", "--merge", "--repo", "Banon-Labs/cupcake-config"]],
+          (rc, sleeps, lines, merges(fake)))
+    check("no-workflows repo is said once",
+          sum("no GitHub Actions workflows" in line for line in lines) == 1, lines)
+
+    # Without workflows it still waits on a draft and on GitHub's mergeability.
+    fake = FakeGh({25: [_open(isDraft=True), _open(mergeable="UNKNOWN"), _open()]}, workflows=(0, "0"))
+    rc, _, sleeps = _run(fake, [25])
+    check("no workflows still waits on draft and mergeability",
+          rc == EXIT_OK and sleeps == 2 and len(merges(fake)) == 1, (rc, sleeps))
+    check("no --repo uses gh's {owner}/{repo} placeholders",
+          bool(api_calls(fake)) and api_calls(fake)[0][2] == "repos/{owner}/{repo}/actions/workflows",
+          api_calls(fake))
+
+    # A failed workflows read is not cached as "no CI": it waits and asks again next round.
+    fake = FakeGh({26: [_open()] * 2 + [_open(mergeable="CONFLICTING")]}, workflows=(1, ""))
+    rc, lines, sleeps = _run(fake, [26])
+    check("unreadable workflows waits, merges nothing", rc == EXIT_CONFLICT and not merges(fake),
+          (rc, lines))
+    check("unreadable workflows is asked again each round", len(api_calls(fake)) == 2, api_calls(fake))
 
     # PR numbers parse with a leading '#'.
     check("parse '#5'", parse_pr("#5") == 5, parse_pr("#5"))
