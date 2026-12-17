@@ -136,11 +136,7 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
     // window.
     const GEN_SCAN_LO: usize = 0x10;
     const GEN_SCAN_HI: usize = 0xc0;
-    // PE image bounds (for the in-module pointer test): SizeOfImage at NT+0x50, e_lfanew at
-    // base+0x3c. Both are u32; mask the low dword off the qword read.
-    const PE_E_LFANEW_OFFSET: usize = 0x3c;
-    const PE_SIZE_OF_IMAGE_FROM_NT: usize = 0x50;
-    const PE_U32_MASK: usize = 0xffffffff;
+    // Extent assumed for the in-module pointer test when `SizeOfImage` is unreadable or zero.
     const MODULE_SPAN_FALLBACK: usize = 0x3000000;
     const MODULE_MIN_OFFSET: usize = 0x1000;
 
@@ -154,17 +150,10 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
     let wrap_update_abs =
         er_game_base::mem::game_data_addr(module_base, WRAP_UPDATE_RVA, "WRAP_UPDATE_RVA");
 
-    let e_lfanew = unsafe { safe_read_usize(module_base + PE_E_LFANEW_OFFSET) }
-        .map(|v| v & PE_U32_MASK)
-        .unwrap_or(null);
-    let image_span = if e_lfanew != null {
-        unsafe { safe_read_usize(module_base + e_lfanew + PE_SIZE_OF_IMAGE_FROM_NT) }
-            .map(|v| v & PE_U32_MASK)
-            .filter(|&s| s != null)
-            .unwrap_or(MODULE_SPAN_FALLBACK)
-    } else {
-        MODULE_SPAN_FALLBACK
-    };
+    let image_span = er_game_base::pe::size_of_image(module_base)
+        .map(|size| size as usize)
+        .filter(|&s| s != null)
+        .unwrap_or(MODULE_SPAN_FALLBACK);
     let module_lo = module_base + MODULE_MIN_OFFSET;
     let module_hi = module_base + image_span;
     let in_module = |p: usize| p >= module_lo && p < module_hi;

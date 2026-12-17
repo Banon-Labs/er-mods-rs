@@ -33,16 +33,6 @@ fn read_u32(addr: usize) -> Option<u32> {
     Some(low | (high << 16))
 }
 
-/// PE constants for walking `ersc.dll`'s own section table at runtime.
-const PE_LFANEW: usize = 0x3c;
-const PE_NUMBER_OF_SECTIONS: usize = 6;
-const PE_SIZE_OF_OPTIONAL_HEADER: usize = 20;
-const PE_OPTIONAL_HEADER: usize = 24;
-const SECTION_HEADER_SIZE: usize = 40;
-const SECTION_VIRTUAL_SIZE: usize = 8;
-const SECTION_VIRTUAL_ADDRESS: usize = 12;
-const SECTION_CHARACTERISTICS: usize = 36;
-const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 /// Stop after this many candidate qwords, so a malformed header cannot turn this into a hang.
 /// Seamless v2.0.1's writable sections total `0xafa0a5` bytes (10.98 MB, the `ERSC` section 10.94
 /// MB), 1,438,740 qwords; `1 << 22` leaves room for growth (`1 << 18` silently stopped at 18.2%).
@@ -59,11 +49,7 @@ const SESSION_SCAN_CHUNK_BYTES: usize = 0x1000;
 /// session, or the session is one hop away at `+ NEXT_OBJECT_OFFSET`.
 #[cfg(windows)]
 fn scan_for_session(base: usize, abi: &ersc::Abi) -> Option<(usize, usize, usize)> {
-    let lfanew = unsafe { er_game_base::mem::safe_read_usize(base + PE_LFANEW) }? & 0xffff_ffff;
-    let nt = base + lfanew;
-    let sections = unsafe { er_game_base::mem::safe_read_u16(nt + PE_NUMBER_OF_SECTIONS) }?;
-    let optional = unsafe { er_game_base::mem::safe_read_u16(nt + PE_SIZE_OF_OPTIONAL_HEADER) }?;
-    let table = nt + PE_OPTIONAL_HEADER + optional as usize;
+    let sections = er_game_base::pe::sections(base)?;
     let mut budget = SESSION_SCAN_QWORD_BUDGET;
     // One allocation for the whole scan, reused per page.
     let mut buffer = vec![0u8; SESSION_SCAN_CHUNK_BYTES];
@@ -72,16 +58,12 @@ fn scan_for_session(base: usize, abi: &ersc::Abi) -> Option<(usize, usize, usize
     // object is the OSM; the only shape that lets the filter act.
     let mut bare: Option<(usize, usize)> = None;
     let mut owned: Option<(usize, usize, usize)> = None;
-    for index in 0..sections as usize {
-        let header = table + index * SECTION_HEADER_SIZE;
-        let characteristics = read_u32(header + SECTION_CHARACTERISTICS)?;
-        if characteristics & IMAGE_SCN_MEM_WRITE == 0 {
+    for section in &sections {
+        if section.characteristics & er_game_base::pe::SECTION_MEM_WRITE == 0 {
             continue;
         }
-        let virtual_size = read_u32(header + SECTION_VIRTUAL_SIZE)?;
-        let virtual_address = read_u32(header + SECTION_VIRTUAL_ADDRESS)?;
-        let start = base + virtual_address as usize;
-        let end = start + virtual_size as usize;
+        let start = base + section.virtual_address as usize;
+        let end = start + section.virtual_size as usize;
         let mut cursor = start;
         while cursor < end && budget > 0 {
             let span = SESSION_SCAN_CHUNK_BYTES.min(end - cursor);

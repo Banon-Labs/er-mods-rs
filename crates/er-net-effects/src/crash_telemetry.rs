@@ -69,7 +69,7 @@ static LAST_SNAPSHOT_MS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn set_module_base(module: HINSTANCE) {
     let base = module.0 as usize;
     MODULE_BASE.store(base, Ordering::SeqCst);
-    let size = unsafe { pe_size_of_image(base) };
+    let size = pe_size_of_image(base);
     MODULE_SIZE.store(size, Ordering::SeqCst);
     mark_phase(Phase::DllAttach);
 }
@@ -436,23 +436,8 @@ fn current_thread_id() -> usize {
     unsafe { GetCurrentThreadId() as usize }
 }
 
-unsafe fn pe_size_of_image(base: usize) -> usize {
-    if base == 0 {
-        return 0;
-    }
-    let mz = unsafe { *(base as *const u16) };
-    if mz != 0x5a4d {
-        return 0;
-    }
-    let e_lfanew = unsafe { *((base + 0x3c) as *const i32) };
-    if !(0..=0x1000).contains(&e_lfanew) {
-        return 0;
-    }
-    let nt = base + e_lfanew as usize;
-    let sig = unsafe { *(nt as *const u32) };
-    if sig != 0x0000_4550 {
-        return 0;
-    }
-    let optional = nt + 0x18;
-    unsafe { *((optional + 0x38) as *const u32) as usize }
+/// `SizeOfImage` of this DLL, or 0 when its headers are not a PE image. Fault-safe reads: a bad
+/// base answers 0 instead of faulting.
+fn pe_size_of_image(base: usize) -> usize {
+    er_game_base::pe::size_of_image(base).map_or(0, |size| size as usize)
 }

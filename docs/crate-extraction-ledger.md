@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 75 | 36,705 |
+| all ledgered source | 75 | 36,671 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -286,7 +286,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `own_load/request_wait_guard.rs` | 287 | STEP_RequestWait session-end guard | D5 |
 | `own_stepper.rs` | 9 | own-stepper facade | D5 |
 | `own_stepper/bootstrap_drive.rs` | 861 | product bootstrap-drive policy | D5 |
-| `own_stepper/load_steps.rs` | 775 | product load-step policy | D5 |
+| `own_stepper/load_steps.rs` | 764 | product load-step policy | D5 |
 | `present_overlay.rs` | 834 | product present mechanism | R3 |
 | `save_picker.rs` | 3 | product save-picker compatibility shim | R17 |
 | `save_redirect.rs` | 9 | save-redirect facade | R32 |
@@ -328,7 +328,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `trace.rs` | 10 | trace facade | `STAY` |
 | `trace/menu_constructor_capture.rs` | 1,327 | menu constructor capture family | `STAY` |
 | `trace/menu_trace_hooks.rs` | 1,910 | title reload and menu trace families | R21, then `STAY` |
-| `trace/native_result_map_hooks.rs` | 816 | native result-map hook family | `STAY` |
+| `trace/native_result_map_hooks.rs` | 793 | native result-map hook family | `STAY` |
 
 ## Appendix B -- R32 save-redirect ownership rebaseline
 

@@ -8,12 +8,9 @@ use crate::{
         HOOK_FALSE_RETURN, HOOK_ORIGINAL_UNSET, MAP_LOAD_ORIG, MEMBERFUNCJOB_VTABLE_RVA,
         MENU_CONTINUE_MEMBER_NODE, MENU_CONTINUE_TASK_NODE, NATIVE_SUBMIT_HITS,
         NATIVE_SUBMIT_LAST_RESULT, NATIVE_SUBMIT_ORIG, NO_SAFE_INPUT_CONFIRM_FRAMES,
-        OWN_STEPPER_CALL_INC, PE_DOS_LFANEW_OFFSET, PE_FILE_NUM_SECTIONS_OFFSET,
-        PE_FILE_SIZE_OPT_HEADER_OFFSET, PE_OPT_HEADER_OFFSET, PE_SECTION_HEADER_SIZE,
-        PE_SECTION_SCAN_START, PE_SECTION_VADDR_OFFSET, PE_SECTION_VSIZE_OFFSET,
-        PE_TEXT_SECTION_NAME, PE_U16_MASK, PE_U32_MASK, REQUEST_SAVE_ORIG,
-        RESULT_ACTION_BUILDER_HITS, RESULT_ACTION_BUILDER_ORIG, RESULT_ACTION_INSERT_HITS,
-        RESULT_ACTION_LAST_EVENT, RESULT_ACTION_LAST_INSERT_ARG0, RESULT_ACTION_LAST_INSERT_ARG1,
+        OWN_STEPPER_CALL_INC, REQUEST_SAVE_ORIG, RESULT_ACTION_BUILDER_HITS,
+        RESULT_ACTION_BUILDER_ORIG, RESULT_ACTION_INSERT_HITS, RESULT_ACTION_LAST_EVENT,
+        RESULT_ACTION_LAST_INSERT_ARG0, RESULT_ACTION_LAST_INSERT_ARG1,
         RESULT_ACTION_LAST_INSERT_ARG1_UPDATE_RVA, RESULT_ACTION_LAST_INSERT_RET,
         RESULT_ACTION_LAST_INSERT_RET_UPDATE_RVA, RESULT_ACTION_LAST_RESULT,
         RESULT_ACTION_LAST_WORD0, RESULT_ACTION_LAST_WORD1, RESULT_ACTION_LAST_WRAPPER_BUILDER_R8,
@@ -247,31 +244,11 @@ pub(crate) unsafe extern "system" fn result_action_builder_hook(
     ret
 }
 
-unsafe fn text_section_bounds(base: usize) -> Option<(usize, usize)> {
-    let e_lfanew = unsafe { safe_read_usize(base + PE_DOS_LFANEW_OFFSET) }? & PE_U32_MASK;
-    let nt = base + e_lfanew;
-    let num_sections = unsafe { safe_read_usize(nt + PE_FILE_NUM_SECTIONS_OFFSET) }? & PE_U16_MASK;
-    let size_opt = unsafe { safe_read_usize(nt + PE_FILE_SIZE_OPT_HEADER_OFFSET) }? & PE_U16_MASK;
-    let sections = nt + PE_OPT_HEADER_OFFSET + size_opt;
-    let mut index = PE_SECTION_SCAN_START;
-    while index < num_sections {
-        let header = sections + index * PE_SECTION_HEADER_SIZE;
-        let name = unsafe { safe_read_usize(header) }.unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS);
-        if name.to_le_bytes().starts_with(PE_TEXT_SECTION_NAME) {
-            let vsize = unsafe { safe_read_usize(header + PE_SECTION_VSIZE_OFFSET) }? & PE_U32_MASK;
-            let vaddr = unsafe { safe_read_usize(header + PE_SECTION_VADDR_OFFSET) }? & PE_U32_MASK;
-            return Some((base + vaddr, vsize));
-        }
-        index += OWN_STEPPER_CALL_INC;
-    }
-    None
-}
-
 unsafe fn update_target_in_text(base: usize, update: usize) -> bool {
     if update < base {
         return false;
     }
-    let Some((text_start, text_len)) = (unsafe { text_section_bounds(base) }) else {
+    let Some((text_start, text_len)) = er_game_base::pe::text_section(base) else {
         return false;
     };
     update >= text_start && update < text_start.saturating_add(text_len)

@@ -116,36 +116,11 @@ pub fn game_file_version() -> Option<FileVersion> {
 /// `(rva, size)` of the resource data directory.
 #[cfg(windows)]
 fn resource_directory(base: usize) -> Option<(usize, usize)> {
-    let mut word = [0u8; 4];
-    if !unsafe { read_bytes(base + 0x3C, &mut word) } {
-        return None;
-    }
-    let pe = base + u32::from_le_bytes(word) as usize;
-    let mut signature = [0u8; 4];
-    if !unsafe { read_bytes(pe, &mut signature) } || &signature != b"PE\0\0" {
-        return None;
-    }
-    let mut magic = [0u8; 2];
-    if !unsafe { read_bytes(pe + 0x18, &mut magic) } {
-        return None;
-    }
-    // Data directories start at +0x70 in PE32+ and +0x60 in PE32; ELDEN RING is PE32+, but the
-    // offset is derived rather than assumed so a wrong guess cannot silently read garbage.
-    let directories = if u16::from_le_bytes(magic) == 0x20B {
-        pe + 0x18 + 0x70
-    } else {
-        pe + 0x18 + 0x60
-    };
-    let mut entry = [0u8; 8];
-    if !unsafe { read_bytes(directories + RESOURCE_DIRECTORY_INDEX * 8, &mut entry) } {
-        return None;
-    }
-    let rva = u32::from_le_bytes(entry[0..4].try_into().ok()?) as usize;
-    let size = u32::from_le_bytes(entry[4..8].try_into().ok()?) as usize;
+    let (rva, size) = crate::pe::data_directory(base, RESOURCE_DIRECTORY_INDEX)?;
     if rva == 0 || size == 0 {
         return None;
     }
-    Some((rva, size))
+    Some((rva as usize, size as usize))
 }
 
 /// RVA of the first data block under the `RT_VERSION` type, walking type -> name -> language.
@@ -206,21 +181,7 @@ fn resource_entry(
 #[cfg(windows)]
 pub fn game_image_range() -> Option<(usize, usize)> {
     let base = game_module_base().ok()?;
-    let mut word = [0u8; 4];
-    if !unsafe { read_bytes(base + 0x3C, &mut word) } {
-        return None;
-    }
-    let pe = base + u32::from_le_bytes(word) as usize;
-    let mut signature = [0u8; 4];
-    if !unsafe { read_bytes(pe, &mut signature) } || &signature != b"PE\0\0" {
-        return None;
-    }
-    // Optional header +0x38 is SizeOfImage in both PE32 and PE32+.
-    let mut size = [0u8; 4];
-    if !unsafe { read_bytes(pe + 0x18 + 0x38, &mut size) } {
-        return None;
-    }
-    let size = u32::from_le_bytes(size) as usize;
+    let size = crate::pe::size_of_image(base)? as usize;
     if size == 0 {
         return None;
     }

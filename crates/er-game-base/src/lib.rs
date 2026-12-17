@@ -38,6 +38,10 @@ pub mod mem;
 /// Tier A: turn a Rust panic in a mod DLL from an anonymous `0xe06d7363` record into a logged
 /// line naming the message and the source location. See the module docs for the boot it cost.
 pub mod panic_report;
+/// Tier A: the PE header fields of a mapped module (`SizeOfImage`, `TimeDateStamp`, data
+/// directories, section table), behind one NT-header locator. The walk had nine copies in six
+/// crates with different caps and signature checks before it moved here.
+pub mod pe;
 #[cfg(all(windows, feature = "game-types"))]
 pub mod pgd;
 pub mod profile_summary;

@@ -80,12 +80,8 @@ pub const READBACK_FENCE_TARGET: u64 = 1;
 /// Monotonic fence value for the shared `execute_and_wait` submit helper (gpu_draw_shared.rs).
 pub static OVERLAY_FENCE_VAL: AtomicU64 = AtomicU64::new(0);
 /// PE image range `[base, base+SizeOfImage)` read from the in-memory PE headers at `base`.
-unsafe fn pe_image_range(base: usize) -> Option<(usize, usize)> {
-    if base == 0 {
-        return None;
-    }
-    let e_lfanew = (unsafe { safe_read_usize(base + 0x3c) }? & 0xffff_ffff) as usize;
-    let size = (unsafe { safe_read_usize(base + e_lfanew + 0x50) }? & 0xffff_ffff) as usize;
+fn pe_image_range(base: usize) -> Option<(usize, usize)> {
+    let size = er_game_base::pe::size_of_image(base)? as usize;
     if size == 0 || size > 0x1000_0000 {
         return None; // sanity: image < 256MB
     }
@@ -100,7 +96,7 @@ unsafe fn pe_image_range(base: usize) -> Option<(usize, usize)> {
 /// zero byte. The PE header walk uses fault-tolerant reads.
 pub unsafe fn module_range(name: &[u8]) -> Option<(usize, usize)> {
     let h = unsafe { GetModuleHandleA(PCSTR(name.as_ptr())) }.ok()?;
-    unsafe { pe_image_range(h.0 as usize) }
+    pe_image_range(h.0 as usize)
 }
 
 /// `QueryInterface` `ptr` for `ID3D12Resource` and accept it only if it is a non-trivial TEXTURE2D.
@@ -442,7 +438,7 @@ pub unsafe fn find_d3d12_resource_ex(
             return None;
         }
     }
-    let er = match unsafe { pe_image_range(game_module_base().ok()?) } {
+    let er = match pe_image_range(game_module_base().ok()?) {
         Some(r) => r,
         None => {
             append_autoload_debug(format_args!(
