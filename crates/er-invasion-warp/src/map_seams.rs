@@ -32,14 +32,19 @@ impl MapSeam {
         self.arg_count <= UNION_DISPATCHER_ARG_COUNT
     }
 
-    /// The absolute VA this seam was verified at, for logs and cross-referencing the RE notes.
+    /// The absolute VA this seam was verified at in the RE notes. Test-only: shipped code names a
+    /// seam by its rva, because the running game is not always mapped at the notes' base
+    /// (`scripts/check-no-fixed-base-va.py`).
+    #[cfg(test)]
     #[must_use]
     pub const fn verified_va(&self) -> usize {
         RE_IMAGE_BASE + self.rva
     }
 }
 
-/// Image base every VA in the RE notes is expressed against (`RVA = VA - this`).
+/// Image base every VA in the RE notes is expressed against (`RVA = VA - this`). Test-only, for
+/// the same reason as [`MapSeam::verified_va`].
+#[cfg(test)]
 pub const RE_IMAGE_BASE: usize = 0x1_4000_0000;
 
 /// Arguments `er_hook`'s union dispatcher forwards. Exceeding this silently truncates.
@@ -374,12 +379,12 @@ pub fn call_target(base: usize, seam: &MapSeam) -> Option<usize> {
             < CALL_REFUSAL_LOG_LIMIT
     {
         crate::standalone_log(format_args!(
-            "map-inject: REFUSED -- {} (2.7.2.0 0x{:x}) is not callable on the running build \
+            "map-inject: REFUSED -- {} (2.7.2.0 rva 0x{:x}) is not callable on the running build \
              ({}); it will NOT be called, so the map-pin surface is inert this session. The \
              ADDRESS was measured on 2.7.2.0 -- re-measure the function rather than removing the \
              guard. This line is logged at most {CALL_REFUSAL_LOG_LIMIT} times per process",
             seam.name,
-            seam.verified_va(),
+            seam.rva,
             er_game_base::game_build::describe_build(),
         ));
     }

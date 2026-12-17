@@ -70,7 +70,7 @@ const SUBMIT_LANE_SYSTEM_RVA: usize = 0x67c870;
 const SUBMIT_LANE_SYSTEM_CALL_OFFSET: usize = 0x154;
 
 /// `FUN_14067cf10`, the third caller of the char builder.
-const SUBMIT_LANE_ENTRY0B_RVA: usize = 0x67cf10;
+const SUBMIT_LANE_ENTRY0B_RVA: usize = er_game_base::rva::SAVE_DISPATCH_ENTRY0B_RVA;
 /// Offset of its `call FUN_140e721d0` (`0x14067cf94 - 0x14067cf10`).
 const SUBMIT_LANE_ENTRY0B_CALL_OFFSET: usize = 0x84;
 

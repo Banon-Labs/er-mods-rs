@@ -28,7 +28,7 @@ const START_MULTIPLAY_PROCEDURE: u32 = 0x0065_9ab0;
 /// `CS::CanUseGoods`, 2.7.2.0 rva (`.pdata` length `0x169c`). The hook API audits a
 /// runtime-derived entry against the running image's own function table, as `er-invasion-warp`
 /// does; it resolves through `game_rva_named`, which refuses it on any other build.
-const CAN_USE_GOODS: u32 = 0x0068_f310;
+const CAN_USE_GOODS: u32 = er_game_base::rva::CAN_USE_GOODS_RVA as u32;
 
 /// `MultiplayType` of the Duelist's Furled Finger.
 const RED_SUMMON: u8 = 2;

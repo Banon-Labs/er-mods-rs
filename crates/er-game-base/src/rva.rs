@@ -787,12 +787,85 @@ pub const GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA: usize = 0x247ee0;
 /// view setup actually used as a ratio of it (`+0xed0`), the dynamic resolution percentage
 /// (`+0xedc`), and at `*(+0xf30)+0xd344` the game's own GPU time in milliseconds (RE 2026-10-15).
 ///
-/// Read by er-render-scale. The older literals in er-loading-portrait-core
-/// (`GX_DRAW_CONTEXT_RVA`), er-title-flow (`TitleSessionRva::GxDrawContextSingleton`) and
-/// er-input-harness are the `todo:centralize-global-rva` row of `scripts/rva-alias-allowlist.txt`.
+/// Read by er-render-scale. er-loading-portrait-core (`GX_DRAW_CONTEXT_RVA`), er-title-flow
+/// (`TitleSessionRva::GxDrawContextSingleton`) and er-input-harness derive their names from it.
 pub const GX_DRAW_CONTEXT_GLOBAL_RVA: usize = 0x47f6400;
 
 /// `GXRenderingSystem*`, the global whose `+0x13a70` points at the dynamic resolution controller's
 /// config and whose `+0x13a78` byte gates the mip LOD bias the view setup applies at a reduced
 /// scale (2.7.2.0 `0x1447f67c8`, 1.16.2 `0x1447ef728`). Read by er-render-scale.
 pub const GX_RENDERING_SYSTEM_GLOBAL_RVA: usize = 0x47f67c8;
+
+// ---- addresses two or more crates with no dependency between them each wrote out; every other
+// name for these derives from here (`scripts/rva-alias-allowlist.txt`) ----
+
+/// `bool MarkProfileIndexAsUsed(ProfileSummary*, int slot)` (2.7.2.0 `0x140262260`, 1.16.2
+/// `0x140262250`, 19 bytes): sets `ProfileSummary->saveSlotsStates[slot] = true`. Named by
+/// er-loading-portrait-core (`PROFILE_MARK_SLOT_USED_RVA`) and er-title-flow
+/// (`ProfileLoadMenuRva::ProfileSlotActivate`).
+pub const PROFILE_MARK_SLOT_USED_RVA: usize = 0x262260;
+
+/// Ten contiguous `CS::CSMenuProfModelRend*` slots, the save slots' portrait renderers (2.7.2.0
+/// `0x143d74960`, 1.16.2 `DAT_143d6d8d0`). Named by er-loading-portrait-core
+/// (`TITLE_CUSTOM_COVER_PROFILE_RENDERER_TABLE_RVA`) and er-title-flow
+/// (`TitleDialogRva::ProfileModelRendTable`, which carries the evidence).
+pub const PROFILE_MODEL_REND_TABLE_RVA: usize = 0x3d74960;
+
+/// `ChrIns::GetPhysicsPosition(ChrIns *chr, FloatVector4 *out)` (2.7.2.0 `0x1403f0e20`, 1.16.2
+/// `0x1403f0bf0`). Called by er-invasion-warp-core and er-npc-summons.
+pub const CHR_INS_GET_PHYSICS_POSITION_RVA: usize = 0x3f_0e20;
+
+/// `ConvertBlockCoordsToPhysicsCoords(FloatVector3 *out, FloatVector3 *blockLocal, BlockId *id)`
+/// (2.7.2.0 `0x14061f420`, 1.16.2 `0x14061e120`). Called by er-invasion-warp-core and
+/// er-npc-summons.
+pub const CONVERT_BLOCK_COORDS_TO_PHYSICS_RVA: usize = 0x61_f420;
+
+/// Save-container entry `0xb` writer (2.7.2.0 `0x14067cf10`, 1.16.2 `FUN_14067bc10`): allocates
+/// `0x240010`, serializes through a `DLMemoryOutputStream`, submits IO request kind `0xb` on the
+/// write lane and sets `GameMan.saveState = 1`. It writes; it does not load. Named by er-quickload,
+/// er-save-loader and er-save-suppress.
+pub const SAVE_DISPATCH_ENTRY0B_RVA: usize = 0x67cf10;
+
+/// `CS::CanUseGoods` (2.7.2.0 `0x14068f310`, `.pdata` length `0x169c`). er-invasion-warp and
+/// er-npc-summons both hook it, chained as a `[[shared]]` pair in `scripts/me3-dll-conflicts.toml`.
+pub const CAN_USE_GOODS_RVA: usize = 0x68_f310;
+
+/// "A menu has the mouse", `bool(CSMenuManImp*)` (2.7.2.0 `0x140766b00`). er-npc-summons and
+/// er-overlay-input both hook it after checking its opening bytes. Their build scripts read the
+/// image at `MENU_HAS_MOUSE_VA` in `crates/er-game-base/build_vas.rs`, the same address.
+pub const MENU_HAS_MOUSE_RVA: usize = 0x766b00;
+
+/// `CS::SceneObjProxy` vftable (2.7.2.0 `0x142a99be0`, 1.16.2 `0x142a94a70`). The TitleTopDialog
+/// press-start window and the title scene proxy check `*(proxy) == base + this` before reading the
+/// proxy's `+0x20` back-reference. Read by er-telemetry-core and er-title-flow.
+pub const SCENE_OBJ_PROXY_VTABLE_RVA: usize = 0x2a99be0;
+
+/// `CS::SaveRetryDialog` vftable (2.7.2.0 `0x142aafd68`, 1.16.2 `0x142aaabf8`): the offline title
+/// flow's "save/load failed -- Retry?" prompt, a MessageBoxDialog subclass whose wrapper replaces
+/// the base vtable after the builder runs. Read by er-telemetry-core and er-title-flow.
+pub const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = 0x2aafd68;
+
+/// `CS::TitleStep` owner vftable (2.7.2.0 `0x142b68d40`, 1.16.2 `0x142b63bb0`): the title owner
+/// scanners match `[owner+0x00] == base + this`. Read by er-input-harness, er-telemetry-core and
+/// er-title-flow.
+pub const TITLE_OWNER_VTABLE_RVA: usize = 0x2b68d40;
+
+/// TitleStep state-dispatch table (2.7.2.0 `0x143d78610`, 1.16.2 `0x143d71580`), initialized by
+/// 1.16.2 `FUN_1400a4f50`. Each TitleStep keeps a pointer to it at `owner+0x10`, which is what the
+/// title owner scanners check to reject a stray `.data` match on the vtable value alone.
+pub const INNER_TITLE_STATE_TABLE_RVA: usize = 0x3d78610;
+
+/// One-byte title accept global (2.7.2.0 `0x144590c7c`, 1.16.2 `DAT_144589bdc`, getter
+/// `FUN_140e85f50`, setter `FUN_140e85f70`). `TitleTopDialog::update` advances the parked
+/// press-any-button title when it is 1. Written by er-input-harness and er-title-flow.
+pub const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = 0x4590c7c;
+
+/// `GLOBAL_FD4PadManager` singleton (2.7.2.0 `0x144864d50`, 1.16.2 `0x14485dc20`). Its
+/// `padDevices` is a `DLFixedVector<FD4PadDevice*,4>`: inline entries at `+0x18`, count at `+0x40`.
+/// Read by er-input-harness and er-quickload.
+pub const FD4_PAD_MANAGER_RVA: usize = 0x4864d50;
+
+/// `FD4::FD4TimeTemplate<float>::vftable` (2.7.2.0 `0x1429cde48`, 1.16.2 `0x1429c8e48`), the value
+/// `NetworkCheckJob::Run` writes to its out time on every return. Named by er-quickload and
+/// er-quit-menu-core.
+pub const FD4_TIME_TEMPLATE_FLOAT_VTABLE_RVA: usize = 0x29cde48;

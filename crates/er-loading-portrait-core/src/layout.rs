@@ -6,7 +6,8 @@ use crate::prelude::*;
 pub const TITLE_CUSTOM_COVER_PROFILE_RENDERER_VTABLE_RVA: usize = 0x2b852c8;
 
 /// Live table of the ten CSMenuProfModelRend pointers filled by the title/profile renderer setup.
-pub const TITLE_CUSTOM_COVER_PROFILE_RENDERER_TABLE_RVA: usize = 0x3d74960;
+pub const TITLE_CUSTOM_COVER_PROFILE_RENDERER_TABLE_RVA: usize =
+    er_game_base::rva::PROFILE_MODEL_REND_TABLE_RVA;
 pub const TITLE_PROFILE_SLOT_COUNT: usize =
     er_game_base::profile_summary::PROFILE_SUMMARY_SLOT_COUNT;
 /// CSMenuAsmModelRend base stores CSEzOffscreenRend* at +0xa8; CSEzOffscreenRend stores

@@ -41,7 +41,7 @@ use er_game_base::mem::game_rva_named;
 /// `GetPartyMemberInfo` differs only in its rip displacement to `GLOBAL_GameMan` (`0x143d709a8`).
 /// `CanUseGoods` calls the others at `0x14068f4ac` and `0x14068f4b4`, landing on `0x14067b5d0` and
 /// `0x1409fab60`.
-const CAN_USE_GOODS_RVA: u32 = 0x68_f310;
+const CAN_USE_GOODS_RVA: u32 = er_game_base::rva::CAN_USE_GOODS_RVA as u32;
 
 /// The three `EquipParamGoods` rows Seamless greys out, from the decompile's own branch:
 /// `uVar31 == 0x66 || uVar31 - 0x6f < 2`.

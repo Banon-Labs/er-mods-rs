@@ -241,6 +241,10 @@ class Constants:
     variants: dict[tuple[str, str], int] = field(default_factory=dict)
     variant_by_name: dict[str, set[int]] = field(default_factory=dict)
     variant_hex: dict[tuple[str, str], bool] = field(default_factory=dict)
+    # `(enum, variant) -> (initialiser, file)` for a discriminant written as an expression rather
+    # than a literal -- `Vtable = er_game_base::rva::TITLE_TOP_DIALOG_VTABLE_RVA` -- which is how an
+    # enum derives from the one declaration of an address. Folded on demand, like a named constant.
+    variant_exprs: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
     _memo: dict[tuple[str, str, str], Folded] = field(default_factory=dict)
     _active: set[tuple[str, int]] = field(default_factory=set)
 
@@ -279,11 +283,20 @@ class Constants:
                 # they have no integer value, and pretending otherwise would number the rest wrong.
                 nxt = 0
                 for vmatch in re.finditer(
-                    r"(?m)^\s*(?P<v>[A-Z][A-Za-z0-9_]*)\s*(?P<tail>=\s*(?:-?\s*0[xX][0-9a-fA-F_]+|-?\s*[0-9][0-9_]*))?\s*(?P<sep>[,\n(\{])",
+                    r"(?m)^\s*(?P<v>[A-Z][A-Za-z0-9_]*)\s*"
+                    r"(?:(?P<tail>=\s*(?:-?\s*0[xX][0-9a-fA-F_]+|-?\s*[0-9][0-9_]*))"
+                    r"|(?P<expr>=\s*[^,{}()\n]+?))?\s*(?P<sep>[,\n(\{])",
                     body,
                 ):
                     if vmatch.group("sep") in "({":
                         nxt = None  # a data-carrying variant: positions after it are not derivable
+                        continue
+                    if vmatch.group("expr"):
+                        # Its value is known only once folded, so an implicit variant after it is
+                        # not numbered here rather than numbered from the wrong predecessor.
+                        expr = vmatch.group("expr").lstrip("=").strip()
+                        self.variant_exprs.setdefault((enum_name, vmatch.group("v")), (expr, rel))
+                        nxt = None
                         continue
                     if vmatch.group("tail"):
                         value = int(vmatch.group("tail").lstrip("=").replace(" ", "").replace("_", ""), 0)
@@ -586,6 +599,22 @@ class _Eval:
             self.pos += 1
         return value
 
+    def _variant_expr(self, token: str, initialiser: str, file: str) -> int:
+        """Fold a variant whose discriminant is an expression, in the scope of the file declaring it."""
+        site = (file, token)
+        if site in self.consts._active:
+            raise Unfoldable(f"enum variant {token}: cycle")
+        self.consts._active.add(site)
+        try:
+            got = self.consts.fold(initialiser, scope=file)
+        finally:
+            self.consts._active.discard(site)
+        if got.value is None:
+            raise Unfoldable(f"enum variant {token}: {got.reason}")
+        self.hex_seen += got.hex_literals
+        self.other_seen += got.other_literals
+        return got.value
+
     def _name(self, token: str) -> int:
         if token in ("true", "false"):
             return 1 if token == "true" else 0
@@ -602,6 +631,12 @@ class _Eval:
                 else:
                     self.other_seen += 1
                 return pair
+            derived = self.consts.variant_exprs.get((parts[-2], last))
+            if derived is None and last not in self.consts.variant_by_name:
+                named = [e for (_enum, v), e in self.consts.variant_exprs.items() if v == last]
+                derived = named[0] if len(named) == 1 else None
+            if derived is not None:
+                return self._variant_expr(token, *derived)
             values = self.consts.variant_by_name.get(last)
             if values and len(values) == 1:
                 hexes = {v for (e, n), v in self.consts.variant_hex.items() if n == last}

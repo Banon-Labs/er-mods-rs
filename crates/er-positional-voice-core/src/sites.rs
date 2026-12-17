@@ -50,7 +50,7 @@ const fn site_arxan_jmp(name: &'static str, rva: usize, bytes: [u8; 8]) -> Site 
     }
 }
 
-pub const ALLOC: usize = 0x01EB_D430;
+pub const ALLOC: usize = er_game_base::rva::GAME_HEAP_ALLOC_RVA;
 pub const MO_AUDIO_INPUT_CTOR: usize = 0x0221_A1E0;
 pub const MO_GAME_OBJECT_SET_NAME: usize = 0x0221_8FE0;
 pub const AUDIO_FORMAT: usize = 0x0221_9F50;

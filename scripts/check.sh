@@ -1538,6 +1538,15 @@ python3 "$repo_root/scripts/check-menu-constructor-static.py"
 # degraded to 0. Selftest first.
 python3 "$repo_root/scripts/check-no-rva-zero.py" --selftest
 python3 "$repo_root/scripts/check-no-rva-zero.py"
+# The user: "we can't use VAs, we have to use RVAs because not everyone has a base of
+# 0x1_4000_0000". Shipped code reaches a game address as module base + RVA; an absolute VA at
+# eldenring.exe's or ersc.dll's preferred base is refused, and so is shipped use of a name a
+# build-shared file binds to one. `MENUJOB_IFELSE_VTABLE_VA = 0x142aa7ac8` and
+# `MENUJOB_LOADGAME_VTABLE_VA = 0x1_4000_0000 + ...` reached er-quickload with nothing refusing
+# them. Build scripts, tests, comments and strings may name VAs. Also run by the pre-commit hook.
+# Selftest first.
+python3 "$repo_root/scripts/check-no-fixed-base-va.py" --selftest
+python3 "$repo_root/scripts/check-no-fixed-base-va.py"
 # Selftest first (mirrors check-no-rva-zero above). Both gates read Rust and Rego through
 # `code_only`; their --selftest carries the frozen controls plus the non-vacuity proof that
 # blinding the matcher turns them red. Without it a blinded matcher reports a clean tree. Both

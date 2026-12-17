@@ -204,7 +204,8 @@ pub(crate) fn install_gr_sysmsg_log_hook() {
 pub(crate) const NETWORK_CHECK_JOB_RUN_RVA: u32 = 0x822640;
 /// `FD4::FD4TimeTemplate<float>::vftable` (2.7.2.0 0x1429cde48) -- the value Run's common-return path
 /// writes to `*(param_3)` in every leaf (RVA read from the deobf disasm of the clean leaf).
-pub(crate) const FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA: usize = 0x29cde48;
+pub(crate) const FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA: usize =
+    er_game_base::rva::FD4_TIME_TEMPLATE_FLOAT_VTABLE_RVA;
 /// `MenuJobState::Continue` (the no-modal result), verified from the deobf clean leaf (`lea edx,[r8+1]`).
 pub(crate) const MENU_JOB_STATE_CONTINUE: i32 = 1;
 

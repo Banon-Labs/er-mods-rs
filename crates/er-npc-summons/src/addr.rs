@@ -3,6 +3,11 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+/// The getter rvas and windows shared with `build.rs`; only `GET_BUDDY_PARAM_RVA` is read here.
+mod getter_sites {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/getter_sites.rs"));
+}
+
 /// `SummonBuddyManager::CreateSummonChr`, 18 arguments, returns `ChrIns*`.
 pub(crate) const CREATE_SUMMON_CHR: u32 = 0x004b_af80;
 /// `ChangeCharacterDisableState(ChrIns*, bool disable)`: the body of EMEVD
@@ -17,9 +22,10 @@ pub(crate) const CREATE_SIGN_SFX: u32 = 0x006f_f090;
 /// `GetChrInsByEntityId(u32* entity, int, int)`.
 pub(crate) const GET_CHR_BY_ENTITY: u32 = 0x005e_f480;
 /// `GetPhysicsPos(ChrIns*, FloatVector4* out)`.
-pub(crate) const GET_PHYSICS_POS: u32 = 0x003f_0e20;
+pub(crate) const GET_PHYSICS_POS: u32 = er_game_base::rva::CHR_INS_GET_PHYSICS_POSITION_RVA as u32;
 /// `ConvertBlockCoordsToPhysicsCoords(FloatVector4* out, FloatVector4* local, BlockId*)`.
-pub(crate) const BLOCK_TO_PHYSICS: u32 = 0x0061_f420;
+pub(crate) const BLOCK_TO_PHYSICS: u32 =
+    er_game_base::rva::CONVERT_BLOCK_COORDS_TO_PHYSICS_RVA as u32;
 /// `IsDrawn(ChrIns*) -> bool`.
 pub(crate) const IS_DRAWN: u32 = 0x003f_3930;
 /// `PlayerIns` event id getter used by `BuddyGenerator` for the creator id.
@@ -35,8 +41,8 @@ pub(crate) const BUDDY_GENERATOR: u32 = 0x004b_beb0;
 pub(crate) const GET_BUDDY_LIST: u32 = 0x004b_cf60;
 /// Detour: `GetBuddyParam(BuddyParamLookup*, int id)`, lookup `{+0 id, +8 row}`. The detour
 /// replaces `+8` with a row copy; the windows proving that layout are checked at this address
-/// (`getter_sites.rs` spells the same rva for `build.rs`).
-pub(crate) const GET_BUDDY_PARAM: u32 = 0x00d2_9700;
+/// (`getter_sites.rs` declares the rva once, for `build.rs` and for here).
+pub(crate) const GET_BUDDY_PARAM: u32 = getter_sites::GET_BUDDY_PARAM_RVA as u32;
 /// Where `BuddyGenerator`'s first-loop `GetBuddyParam` call returns, as an offset into
 /// `BuddyGenerator` (2.7.2.0 `0x1404bc083 - 0x1404bbeb0`). The DLL checks the call instruction in
 /// front of it before trusting it.
@@ -285,7 +291,7 @@ pub(crate) mod ai_lua {
 /// (2.7.2.0 `0x140e21b80`: show and free the cursor) and the mouse axis readers (`0x140e2ca50`,
 /// `0x140e2cb40`: return 0 while it is true). It is checked by its opening bytes before it is
 /// hooked.
-pub(crate) const MENU_HAS_MOUSE_RVA: usize = 0x0076_6b00;
+pub(crate) const MENU_HAS_MOUSE_RVA: usize = er_game_base::rva::MENU_HAS_MOUSE_RVA;
 // `COPY_ANOTHER_RVA`, shared with build.rs.
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/copy_another_site.rs"));
 

@@ -178,7 +178,10 @@ REGISTRY = [
 # has one group, the literal the constant is defined as; for a vtable the image must carry the
 # named class's CompleteObjectLocator at `[rva-8]`, and `None` is a plain `.data` table, which is
 # zeros at rest and has no content to check, so only its section is.
-_TITLE_VTABLE = r"TitleOwnerVtable\s*=\s*(0x[0-9a-fA-F_]+)"
+#
+# Each scanner's own constant derives from `er_game_base::rva`, so the file named for a needle is
+# `crates/er-game-base/src/rva.rs`, the one place its literal is written.
+_GAME_BASE_RVA = "crates/er-game-base/src/rva.rs"
 _TITLE_TABLE = r"const\s+INNER_TITLE_STATE_TABLE_RVA\s*:\s*usize\s*=\s*(0x[0-9a-fA-F_]+)"
 _PLAIN_VTABLE = r"const\s+TITLE_OWNER_VTABLE_RVA\s*:\s*usize\s*=\s*(0x[0-9a-fA-F_]+)"
 NEEDLE_SCANS = [
@@ -186,10 +189,8 @@ NEEDLE_SCANS = [
         "id": "telemetry-core/title_binding::scan_for_owner",
         "source": "crates/er-telemetry-core/src/read/title_binding.rs",
         "needles": [
-            ("TITLE_OWNER_VTABLE_RVA", 0x2B68D40, ".?AVTitleStep@CS@@",
-             "crates/er-telemetry-core/src/read/title_binding.rs", _PLAIN_VTABLE),
-            ("INNER_TITLE_STATE_TABLE_RVA", 0x3D78610, None,
-             "crates/er-telemetry-core/src/read/title_binding.rs", _TITLE_TABLE),
+            ("TITLE_OWNER_VTABLE_RVA", 0x2B68D40, ".?AVTitleStep@CS@@", _GAME_BASE_RVA, _PLAIN_VTABLE),
+            ("INNER_TITLE_STATE_TABLE_RVA", 0x3D78610, None, _GAME_BASE_RVA, _TITLE_TABLE),
         ],
         "guard": r"want_vtable\s*==\s*0|want_vtable\s*<\s*HEAP_LO",
         "consumes": "owner pointer cached forever; fields at +0x48/+0xe0/+0x130 read and reported "
@@ -199,10 +200,8 @@ NEEDLE_SCANS = [
         "id": "input-harness/title_scan::scan_for_owner",
         "source": "crates/er-input-harness/src/title_scan.rs",
         "needles": [
-            ("TITLE_OWNER_VTABLE_RVA", 0x2B68D40, ".?AVTitleStep@CS@@",
-             "crates/er-input-harness/src/title_scan.rs", _PLAIN_VTABLE),
-            ("INNER_TITLE_STATE_TABLE_RVA", 0x3D78610, None,
-             "crates/er-input-harness/src/title_scan.rs", _TITLE_TABLE),
+            ("TITLE_OWNER_VTABLE_RVA", 0x2B68D40, ".?AVTitleStep@CS@@", _GAME_BASE_RVA, _PLAIN_VTABLE),
+            ("INNER_TITLE_STATE_TABLE_RVA", 0x3D78610, None, _GAME_BASE_RVA, _TITLE_TABLE),
         ],
         "guard": r"want_vtable\s*==\s*0|want_vtable\s*<\s*HEAP_LO",
         "consumes": "title_state()/title_dialog_a40() gate the harness's menu drive",
@@ -211,11 +210,8 @@ NEEDLE_SCANS = [
         "id": "title-flow/profile_select_flow::find_title_owner_by_vtable",
         "source": "crates/er-title-flow/src/profile_select_flow.rs",
         "needles": [
-            ("TITLE_OWNER_VTABLE_RVA", 0x2B68D40, ".?AVTitleStep@CS@@",
-             "crates/er-title-flow/src/constants_moved.rs", _TITLE_VTABLE),
-            ("INNER_TITLE_STATE_TABLE_RVA", 0x3D78610, None,
-             "crates/er-title-flow/src/constants_moved.rs",
-             r"const\s+INNER_TITLE_STATE_TABLE_RVA\s*:\s*usize\s*=\s*(0x[0-9a-fA-F_]+)"),
+            ("TITLE_OWNER_VTABLE_RVA", 0x2B68D40, ".?AVTitleStep@CS@@", _GAME_BASE_RVA, _PLAIN_VTABLE),
+            ("INNER_TITLE_STATE_TABLE_RVA", 0x3D78610, None, _GAME_BASE_RVA, _TITLE_TABLE),
         ],
         "guard": r"target_vtable\s*==\s*0|target_vtable\s*<\s*HEAP_LO",
         "consumes": "the title owner the product's own title/load stepper drives; TITLE_OWNER_MIN_STATE "
@@ -227,8 +223,7 @@ NEEDLE_SCANS = [
         "needles": [
             ("MSGBOX_DIALOG_VTABLE_RVA", 0x2B086C0, ".?AVMessageBoxDialog@CS@@",
              "crates/er-game-base/src/rva.rs", r"\bDialogVtable\s*=\s*(0x[0-9a-fA-F_]+)"),
-            ("SAVE_RETRY_DIALOG_VTABLE_RVA", 0x2AAFD68, ".?AVSaveRetryDialog@CS@@",
-             "crates/er-telemetry-core/src/read/dialog_active.rs",
+            ("SAVE_RETRY_DIALOG_VTABLE_RVA", 0x2AAFD68, ".?AVSaveRetryDialog@CS@@", _GAME_BASE_RVA,
              r"const\s+SAVE_RETRY_DIALOG_VTABLE_RVA\s*:\s*usize\s*=\s*(0x[0-9a-fA-F_]+)"),
         ],
         "guard": r"if\s+vt\s*==\s*0\s*\{",
@@ -511,7 +506,10 @@ def _build_scripts():
 # `include!`d file and derives each `va` as `BASE + (ENTRY + OFFSET) as u64`. The two forms below
 # read that without loosening anything: an unresolvable name still yields None, which still lands
 # the spec in `prologue_spec_gaps()` as a hard failure.
-_INCLUDE = re.compile(r'include!\(concat!\(env!\("CARGO_MANIFEST_DIR"\),\s*"/([^"]+)"\)\)')
+# rustfmt breaks a long include! over lines, so every gap between the tokens may hold whitespace.
+_INCLUDE = re.compile(
+    r'include!\(\s*concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"/([^"]+)"\s*,?\s*\)\s*\)'
+)
 _CONST_LITERAL = re.compile(r"const\s+([A-Z0-9_]+):\s*(?:u64|usize)\s*=\s*(0x[0-9a-fA-F_]+|\d+)\s*;")
 _CONST_EXPR = re.compile(r"const\s+([A-Z0-9_]+):\s*u64\s*=\s*([^;]+);")
 _TERM = re.compile(r"^(?:0x[0-9a-fA-F_]+|\d+|[A-Z][A-Z0-9_]*)$")

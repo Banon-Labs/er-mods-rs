@@ -111,7 +111,7 @@ where
     // 0x67cf10 writes save-container entry 0xb (allocates 0x240010, DLMemoryOutputStream,
 // submits through the write lane, sets GameMan->saveState = 1). It does not load.
 // Renamed 2026-08-01.
-const SAVE_DISPATCH_ENTRY0B_RVA: u32 = 0x0067cf10;
+const SAVE_DISPATCH_ENTRY0B_RVA: u32 = er_game_base::rva::SAVE_DISPATCH_ENTRY0B_RVA as u32;
 
     type SetSaveSlot = unsafe extern "system" fn(i32);
     type RequestSave = unsafe extern "system" fn(u8);

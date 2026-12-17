@@ -20,14 +20,11 @@ use er_game_base::mem::{safe_read_i32, safe_read_u8, safe_read_usize, vtable_in_
 
 // --- 2.7.2.0 RVAs / offsets off the game image base (0x140000000). Sources cited inline;
 // each vtable was checked by its RTTI CompleteObjectLocator in `eldenring-deobf-1.17.2.bin`. ---
-/// TitleStep owner vtable RVA -- `[owner+0x00] == base+this`. Source:
-/// constants/anti_debug.rs `TitleSessionRva::TitleOwnerVtable` (== the value the
-/// decoupled er-input-harness/src/title_scan.rs:31 also pins).
-const TITLE_OWNER_VTABLE_RVA: usize = 0x2b68d40;
+/// TitleStep owner vtable RVA -- `[owner+0x00] == base+this`.
+const TITLE_OWNER_VTABLE_RVA: usize = er_game_base::rva::TITLE_OWNER_VTABLE_RVA;
 /// Per-instance state-dispatch table RVA -- `[owner+0x10] == base+this`; the
 /// discriminator that rejects stray `.data` matches on the vtable value alone.
-/// Source: er-input-harness/src/title_scan.rs:34.
-const INNER_TITLE_STATE_TABLE_RVA: usize = 0x3d78610;
+const INNER_TITLE_STATE_TABLE_RVA: usize = er_game_base::rva::INNER_TITLE_STATE_TABLE_RVA;
 /// Live title state (`owner+0x48`, i32): 10 = MenuJobWait (PAB + menu), 11 =
 /// Finish, 6 = in-world. Source: er-input-harness/src/title_scan.rs:36.
 const TITLE_OWNER_STATE_48_OFFSET: usize = 0x48;
@@ -46,7 +43,7 @@ const TITLE_TOP_DIALOG_VTABLE_RVA: usize = er_game_base::rva::TITLE_TOP_DIALOG_V
 const DIALOG_PRESS_START_PROXY_B78_OFFSET: usize = 0xb78;
 /// CS::SceneObjProxy vtable RVA -- `[proxy+0x00] == base+this` when bound. Source:
 /// constants/stats_panel_background.rs `SCENE_OBJ_PROXY_VTABLE_RVA`.
-const SCENE_OBJ_PROXY_VTABLE_RVA: usize = 0x2a99be0;
+const SCENE_OBJ_PROXY_VTABLE_RVA: usize = er_game_base::rva::SCENE_OBJ_PROXY_VTABLE_RVA;
 /// SceneObjProxy component slot (`proxy+0x08`) -- proxy header window field.
 const SCENE_OBJ_PROXY_COMPONENT_08_OFFSET: usize = 0x08;
 /// SceneObjProxy context back-ref (`proxy+0x20`). Source:
