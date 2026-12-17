@@ -601,17 +601,19 @@ def main() -> int:
         failures,
     )
     native_ctor_b_body = rust_fn_body(experiments, "menu_window_job_native_ctor_b_hook")
+    # The trace classifier's `MENU_ITEM_ACCEPT_NATIVE_RVA` derives from the one literal declaration
+    # in continue_load/product_continue.rs (`scripts/check-rva-alias-drift.py` keeps it to one), so
+    # the value is checked at that declaration and the classifier is held to naming the constant.
+    native_accept_decls = re.findall(
+        r"const\s+MENU_ITEM_ACCEPT_NATIVE_RVA\s*:\s*usize\s*=\s*(0x[0-9a-fA-F_]+)\s*;", experiments
+    )
     require(
         "MENU_WINDOW_JOB_NATIVE_CTOR_B_RVA" in lib
         and '"cap_menu_window_job_native_ctor_b"' in experiments
         and "MENU_WINDOW_JOB_NATIVE_CTOR_B_ORIG" in lib
         and "MENU-WINDOW-NATIVE-CTOR-B captured semantic native Continue item" in native_ctor_b_body
-        and classifier_reaches(
-            native_ctor_b_body,
-            experiments,
-            "MENU_ITEM_ACCEPT_NATIVE_RVA",
-            "0x007aeb40",
-        )
+        and classifier_reaches(native_ctor_b_body, experiments, "MENU_ITEM_ACCEPT_NATIVE_RVA")
+        and native_accept_decls == ["0x007aeb40"]
         and "MENU_CONTINUE_ITEM" in native_ctor_b_body
         and "0x007af0a0" not in native_ctor_b_body
         and "0x007af0a0" not in rust_fn_body(experiments, "accept_predicate_is_native"),

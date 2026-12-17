@@ -18,8 +18,16 @@ use prologue_build::{Assemble, Image, PrologueSpec, Shape, generate};
 
 const SUPPORT: &str = "../../build-support/prologue_build.rs";
 
-/// "A menu has the mouse", `bool(CSMenuManImp*)`, 2.7.2.0 `0x140766b00`.
-const MENU_HAS_MOUSE_VA: u64 = 0x140766b00;
+/// "A menu has the mouse", `bool(CSMenuManImp*)`, 2.7.2.0 `0x140766b00`, declared once for this
+/// build script and er-npc-summons'.
+#[allow(dead_code)]
+mod build_vas {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../er-game-base/build_vas.rs"
+    ));
+}
+use build_vas::MENU_HAS_MOUSE_VA;
 
 fn main() {
     prologue_build::declare_rerun(SUPPORT);

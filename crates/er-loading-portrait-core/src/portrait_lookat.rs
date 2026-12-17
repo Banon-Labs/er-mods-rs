@@ -276,7 +276,7 @@ pub use er_telemetry_core::counters::PROFILE_SPARED_MODEL_OK;
 /// g_GxDrawContext global. The offscreen draw rasterizes only when FUN_1419e8d90(ctx) returns
 /// non-zero, i.e. the GX render-pass queue is non-empty: *(ctx+0xf8) != *(ctx+0x100). Sampled
 /// without popping each draw frame.
-pub const GX_DRAW_CONTEXT_RVA: usize = 0x47f6400;
+pub const GX_DRAW_CONTEXT_RVA: usize = er_game_base::rva::GX_DRAW_CONTEXT_GLOBAL_RVA;
 pub const GX_DRAW_CONTEXT_QUEUE_HEAD_OFFSET: usize = 0xf8;
 pub const GX_DRAW_CONTEXT_QUEUE_TAIL_OFFSET: usize = 0x100;
 pub use er_telemetry_core::counters::PROFILE_GX_QUEUE_NONEMPTY;
@@ -440,7 +440,7 @@ pub const LOOKAT_RT_SAMPLE_INTERVAL: usize = 8;
 /// `ProfileSummary->saveSlotsStates[slot] = true` (the `bool[10]` at `ProfileSummary+0x8` that the
 /// refresh `FUN_1409abcd0` gates each slot's portrait render on). The live ProfileLoadDialog's
 /// header read marks the slots itself.
-pub const PROFILE_MARK_SLOT_USED_RVA: usize = 0x262260;
+pub const PROFILE_MARK_SLOT_USED_RVA: usize = er_game_base::rva::PROFILE_MARK_SLOT_USED_RVA;
 /// Target save slot for the menu-phase `force_profile_render` manual diagnostic.
 pub const FORCE_PROFILE_RENDER_MANUAL_SLOT: i32 = 0;
 /// Latched once the portrait render window has released (captured or timed out), so the load

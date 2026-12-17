@@ -479,9 +479,10 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
     const ENTRY_REGISTRY_A48: usize = 0xa48;
     const ENTRY_SOURCE_A38: usize = DIALOG_SCENE_PROXY_CAPTURE_A38_OFFSET;
     // 2.7.2.0 rvas.
-    const FUNCTOR_VTABLE_RVA: usize = 0x02ac9018;
-    const MEMBERFUNCJOB_VTABLE_RVA: usize = 0x02b2b740;
-    const FACTORY_RVA: usize = 0x0081fe00;
+    const FUNCTOR_VTABLE_RVA: usize =
+        crate::constants::ProfileLoadMenuRva::MenuLoadGameFunctorVtable as usize;
+    const MEMBERFUNCJOB_VTABLE_RVA: usize = er_title_flow::MEMBERFUNCJOB_VTABLE_RVA;
+    const FACTORY_RVA: usize = LIVE_DIALOG_FACTORY_RVA;
     const ITEM_FUNCTOR_A8: usize = MENU_ITEM_FUNCTOR_A8_OFFSET;
     const MEMBER_FN_18: usize = 0x18;
     const MEMBER_DIALOG_10: usize = core::mem::size_of::<usize>() + core::mem::size_of::<usize>();

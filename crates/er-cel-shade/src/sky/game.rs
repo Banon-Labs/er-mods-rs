@@ -43,7 +43,7 @@ const TIME_FROZEN_RVA: usize = 0x03d7_0390;
 /// `WorldAreaWeather*`, null outside the world.
 const WORLD_AREA_WEATHER_RVA: usize = 0x03d7_0410;
 /// `CSSessionManager*`; its lobby state at +0xc is 6 on a co-op client.
-const SESSION_MANAGER_RVA: usize = 0x03d8_1560;
+const SESSION_MANAGER_RVA: usize = er_game_base::rva::CS_SESSION_MANAGER_GLOBAL_RVA;
 /// `WorldAreaTime::RequestTime(this, u32 hour, u32 minute, u32 second)`.
 const REQUEST_TIME_RVA: usize = 0x0064_4750;
 /// `WorldAreaWeather::ChangeWeather(this, i16 type, f32 lifespan, bool immediate)`.

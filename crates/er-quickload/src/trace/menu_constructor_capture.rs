@@ -145,7 +145,7 @@ fn continue_job_identity_matches(base: usize, vt: usize, do_call: usize) -> bool
 /// Is `accept_predicate` the real (selectable) accept predicate rather than the constant-false
 /// idle one? Resolved, and never satisfied by zero -- an uninitialised row reads 0 at `+0xf8`.
 fn accept_predicate_is_native(base: usize, accept_predicate: usize) -> bool {
-    const MENU_ITEM_ACCEPT_NATIVE_RVA: usize = 0x007aeb40;
+    const MENU_ITEM_ACCEPT_NATIVE_RVA: usize = crate::continue_load::MENU_ITEM_ACCEPT_NATIVE_RVA;
     let want = er_game_base::mem::game_data_addr(
         base,
         MENU_ITEM_ACCEPT_NATIVE_RVA,

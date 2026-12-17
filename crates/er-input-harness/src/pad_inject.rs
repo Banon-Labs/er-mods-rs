@@ -33,7 +33,7 @@ use crate::log::harness_log;
 const BUILDER_A_RVA: usize = 0x240e70; // rebuilds padDevices[dev]+0x88, loops ids 1000..1080
 const BUILDER_B_RVA: usize = 0x241130; // FUN_1402411e0 (dump): twin builder (second device/slot)
 const WRITER_RVA: usize = 0x2667450; // writes padDevices[dev]+0x88[id-1000]=1 per down key
-const FD4_PAD_MANAGER_RVA: usize = 0x4864d50;
+const FD4_PAD_MANAGER_RVA: usize = er_game_base::rva::FD4_PAD_MANAGER_RVA;
 /// `FD4PadManager::padDevices` -- `DLFixedVector<FD4PadDevice*,4>` at +0x18 (Ghidra structure), the
 /// array the game's own key writer indexes. Element `dev` is at `manager + 0x18 + dev*8`.
 ///
@@ -310,7 +310,7 @@ pub fn menu_pointer_observed() -> (i32, i32) {
 /// `g_GxDrawContext` (2.7.2.0 RVA). Resolved from `mov rax, [rip+0x409798e]` at 0x14075ea6b,
 /// inside `0x14075e9e0` -- the same function that corrects the menu pointer
 /// pair.
-const GX_DRAW_CONTEXT_GLOBAL_RVA: usize = 0x47f6400;
+const GX_DRAW_CONTEXT_GLOBAL_RVA: usize = er_game_base::rva::GX_DRAW_CONTEXT_GLOBAL_RVA;
 /// The correction 0x14075e9e0 applies: it subtracts the floats at `g_GxDrawContext+0x128 -> +0x110`
 /// and `+0x114` from the raw pointer pair. Reading them is what turns the raw ints (-3, -29 measured)
 /// into a space a coordinate can be chosen in, instead of writing screen pixels into a field that is

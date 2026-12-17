@@ -26,9 +26,17 @@ const GS_COOKIE_SEED: i32 = -2;
 /// Naming the absolute address lets iced compute the displacement for the VA being assembled at,
 /// instead of a transcribed `+0x36f4d21` that means nothing on its own.
 ///
-/// Same value as `er_game_base::rva::GAME_MAN_SINGLETON_RVA`. Only `QUIT_PHASE_SETTLE_SIG` uses
-/// it, and that signature is what decides whether the settle patch is applied at all.
-const GAME_MAN_SINGLETON_VA: u64 = 0x143d709a8;
+/// Same address as `er_game_base::rva::GAME_MAN_SINGLETON_RVA`, declared once for this build
+/// script and er-quit-menu-core's. Only `QUIT_PHASE_SETTLE_SIG` uses it, and that signature is
+/// what decides whether the settle patch is applied at all.
+#[allow(dead_code)]
+mod build_vas {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../er-game-base/build_vas.rs"
+    ));
+}
+use build_vas::GAME_MAN_SINGLETON_VA;
 /// `GameMan+0xbc4`, the quit-to-title phase field.
 const GAME_MAN_QUIT_PHASE_OFFSET: i64 = 0xbc4;
 /// The phase value the settle function tests for.

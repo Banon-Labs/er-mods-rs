@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 75 | 36,703 |
+| all ledgered source | 75 | 36,705 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -153,7 +153,7 @@ somebody's in-flight edit.
 | `own_load/loaders/switch_reload.rs` | 623 | stale-RVA call-site closure |
 | `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 765 | stale-RVA call-site closure |
 | `own_load/drive.rs` | 1,546 | dead-counter census |
-| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,076 | stale-RVA call-site closure |
+| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,077 | stale-RVA call-site closure |
 | `lifecycle/task_tick.rs` | 248 | dead-counter census |
 | `input_block.rs` | 1,371 | dead-counter census |
 | `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,252 | dead-counter census |
@@ -275,7 +275,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `lifecycle/title_visual_startup.rs` | 119 | product startup arming/order | R22 |
 | `mem.rs` | 24 | product compatibility helpers | R3 and R5 |
 | `menu_diag.rs` | 4 | product diagnostic facade | `STAY` |
-| `menu_diag/menu_observation.rs` | 745 | product menu observation | `STAY` |
+| `menu_diag/menu_observation.rs` | 746 | product menu observation | `STAY` |
 | `product_core_own_stepper.rs` | 474 | product core own-stepper | D5 |
 | `product_core_own_stepper/fallback_drives.rs` | 497 | product fallback-drive diagnostic | D5 |
 | `own_load.rs` | 12 | S11 own-load facade | D5 |
@@ -300,7 +300,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `startup_hooks/loading_cover/portrait_equip_oracle.rs` | 5 | portrait oracle family | R16 |
 | `startup_hooks/loading_cover/profile_table_gfx_files.rs` | 938 | Scaleform resource and profile-table families | D2 and R24 |
 | `startup_hooks/loading_cover/scaleform_descriptor_guard.rs` | 50 | Scaleform descriptor guard | R8 |
-| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,076 | title-flow and product modal families | R22 |
+| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,077 | title-flow and product modal families | R22 |
 | `startup_hooks/loading_cover/title_resources_stats_text.rs` | 1,960 | Scaleform resource, title, and product families | R22 and R24 |
 | `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 765 | title message-box and Scaleform families | R22 and R24 |
 | `startup_hooks/loading_cover/window_reconfig_observer.rs` | 16 | window-observation/final-geometry family | R9 |

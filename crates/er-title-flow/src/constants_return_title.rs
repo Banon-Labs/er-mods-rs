@@ -13,7 +13,7 @@
 pub const CS_MENU_MAN_MENU_DATA_OFFSET: usize = 0x8;
 /// Companion rebuild flag (data RVA; 2.7.2.0 `0x143d73678`, 1.16.2 `DAT_143d6c5e8`). No readers
 /// found in the dump, but cleared for symmetry so we fully undo what the final functor set.
-pub const RETURN_TITLE_REBUILD_FLAG_DAT_RVA: usize = 0x3d73678;
+pub const RETURN_TITLE_REBUILD_FLAG_DAT_RVA: usize = RETURN_TITLE_FINAL_FUNCTOR_GLOBAL_FLAG_RVA;
 // ---- In-game session liveness gate (the post-reload bounce decision, static RE 2026-07-02) ----
 // (Every "dump" address in this block is the 1.16.1 dump's.)
 // TitleStep state 6 (STEP_GameStepWait, dump 0x140b0ced0) exits to the quit-to-title transition
