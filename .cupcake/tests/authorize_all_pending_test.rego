@@ -11,9 +11,18 @@ old := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 cfg := "cccccccccccccccccccccccccccccccccccccccc"
 
+base := "dddddddddddddddddddddddddddddddddddddddd"
+
 tagged := concat("", [
 	"AUTHALLPENDING:feat/old: authorize ", old,
 	"\tfix/cfg (in /home/u/.config/cupcake): authorize ", cfg,
+])
+
+# The stacking incident's shape, as the signal prints it.
+stacked_tagged := concat("", [
+	"AUTHALLPENDING:fix/tail-helper-through-variable (in /home/u/.config/cupcake): authorize ", cfg,
+	" (withheld only for sitting on other unpushed work, which blocks no push; ",
+	"base feat/live-state-fresh-check: authorize ", base, ")",
 ])
 
 stop_event(sig) := {
@@ -31,9 +40,37 @@ test_halt_on_tagged_signal if {
 test_reason_lists_every_missing_branch_with_its_phrase if {
 	halts := guard.halt with input as stop_event(tagged)
 	some d in halts
-	contains(d.reason, concat("", ["and does not name them: feat/old: authorize ", old, "; "]))
+	contains(d.reason, concat("", ["held back: feat/old: authorize ", old, "; "]))
 	contains(d.reason, concat("", ["fix/cfg (in /home/u/.config/cupcake): authorize ", cfg, ". "]))
 	contains(d.reason, "is named in the message with the reason")
+}
+
+test_plain_entries_carry_no_stacking_advice if {
+	halts := guard.halt with input as stop_event(tagged)
+	some d in halts
+	not contains(d.reason, "never blocks a push")
+}
+
+test_halt_on_stacked_only_entry if {
+	halts := guard.halt with input as stop_event(stacked_tagged)
+	"ER-EFFECTS-AUTHORIZE-ALL-PENDING" in rule_ids(halts)
+}
+
+test_stacked_reason_hands_over_the_base_and_says_why if {
+	halts := guard.halt with input as stop_event(stacked_tagged)
+	some d in halts
+	contains(d.reason, concat("", ["base feat/live-state-fresh-check: authorize ", base]))
+	contains(d.reason, "never blocks a push")
+	contains(d.reason, "or name what is actually unready about it")
+	contains(d.reason, "How is that a valid reason?")
+}
+
+test_stacked_entry_among_plain_ones if {
+	mixed := concat("\t", [tagged, trim_prefix(stacked_tagged, "AUTHALLPENDING:")])
+	halts := guard.halt with input as stop_event(mixed)
+	some d in halts
+	contains(d.reason, concat("", ["feat/old: authorize ", old]))
+	contains(d.reason, "never blocks a push")
 }
 
 test_halt_on_object_signal if {

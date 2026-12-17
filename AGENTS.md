@@ -919,7 +919,11 @@ no longer governs commits.
    gave one `authorize` line, for the newest; the user had to ask "only one authorize push?". A
    reply of several `authorize` lines pays for one push each, so every branch the session committed
    that is still unpushed gets its line in the same message, or is named there with the reason it
-   is held back. The Stop guard `.cupcake/policies/claude/authorize_all_pending.rego`
+   is held back. Sitting on other unpushed commits is not such a reason (user, of closers that
+   withheld a ~/.config/cupcake branch because "it sits on nine unpushed `feat/live-state-fresh-check`
+   commits": "How is that a valid reason?"): the base branch gets its own `authorize` line, or the
+   push carries its commits along. A missing run stamp, a failing check, or work not finished or
+   tested still is one. The Stop guard `.cupcake/policies/claude/authorize_all_pending.rego`
    (ER-EFFECTS-AUTHORIZE-ALL-PENDING) over `.cupcake/signals/last_assistant_authorize_all_pending.sh`
    (`scripts/cupcake_authorize_all_pending.py --selftest`; `--replay <transcript> --at <text>`
    judges a past closer) collects the session's branches from its `git commit` results (a
@@ -927,7 +931,10 @@ no longer governs commits.
    closers offered, resolved to the branch whose tip each is in any repository the session ran git
    in. It treats a branch as pending when its local tip exists, is not on origin/main and differs from
    origin/<branch>, halts a closer that neither covers nor names one, and lists each with
-   `authorize <full tip>` from git. It allows when git or the transcript cannot be read. Tested by
+   `authorize <full tip>` from git. A branch counts as named only when the sentences naming it
+   (each with the next one when that opens with a pronoun) do not give stacking on unpushed work as
+   the reason, or also give a real one; a branch named only for stacking is listed with
+   `base <branch>: authorize <tip>` for each base its reason names that git finds. It allows when git or the transcript cannot be read. Tested by
    `.cupcake/tests/authorize_all_pending_test.rego` and the `authorize_all_pending*.jsonl` fixtures
    in `scripts/test-cupcake-stop-guards.py`.
 5. **Clean up** - Clear stashes

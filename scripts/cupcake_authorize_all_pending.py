@@ -47,14 +47,16 @@ What it measures, per committed branch, with git:
 - `refs/remotes/origin/<branch>`; when it equals the tip, the branch is pushed and not pending.
 
 A pending branch is covered when an `authorize` sha in the closer is a prefix of its tip, or when
-the closer names the branch (so it can say why it is withheld, a missing run stamp for one).
-Every pending branch neither covers is reported. When git cannot answer for a branch, that branch
+the closer names the branch (so it can say why it is withheld, a missing run stamp for one) with a
+reason other than sitting on other unpushed work (`stacked_only`, and the incident above it).
+Every pending branch neither covers is reported; one named only for stacking carries a note and
+`base <branch>: authorize <tip>` for each other branch its reason names that git finds. When git cannot answer for a branch, that branch
 is not reported (fail-open); an unreadable transcript reports nothing. The git reads stop after
 `GIT_BUDGET_SECONDS` in all, and the branches not yet read are not reported.
 
 Output, one line, or nothing:
 
-    AUTHALLPENDING:<label>: authorize <full tip>[\t<label>: authorize <full tip>...]
+    AUTHALLPENDING:<label>: authorize <full tip>[ (<STACKED_NOTE>[; base <b>: authorize <tip>]...)][\t...]
 
 The label is the branch, followed by ` (in <repository>)` when the branch lives in a repository
 other than this checkout's.
@@ -247,8 +249,10 @@ class Git:
 
 
 def pending_tips(commits: list[tuple[str, str, list[str]]], home: list[str],
-                 git: Git | None = None) -> list[tuple[str, str]]:
-    """`(label, full tip)` of every committed branch still pending, in `commits` order."""
+                 git: Git | None = None,
+                 where: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    """`(label, full tip)` of every committed branch still pending, in `commits` order. `where`,
+    when given, gets each label's directory, for reading its base branches' tips later."""
     override = os.environ.get(OVERRIDE_ENV)
     if override is not None:
         try:
@@ -291,6 +295,8 @@ def pending_tips(commits: list[tuple[str, str, list[str]]], home: list[str],
                 break
             label = branch if repo in home_repos else f"{branch} (in {repo})"
             out.append((label, tip.lower()))
+            if where is not None:
+                where[label] = directory
             break
     return out
 
@@ -308,24 +314,153 @@ def _names(closing: str, branch: str) -> bool:
     return re.search(r"(?<![\w./-])" + re.escape(branch) + r"(?![\w/-]|\.\w)", closing) is not None
 
 
+# --- the reason a named branch is withheld ---------------------------------------------------------
+#
+# The second incident: closers repeatedly withheld a branch of ~/.config/cupcake because "it sits on
+# nine unpushed <other branch> commits", and the guard passed it because the closer named the
+# branch. The user: "You head back because you don't find it produent to push work and commit it,
+# not because it \"sits on nine unpushed commits\"", then "How is that a valid reason?". Being
+# stacked on other unpushed work never blocks a push: the base branch gets its own `authorize`
+# line, or the push carries its commits along.
+#
+# So a naming only counts when the reason given with it is not that alone. The reason is read from
+# the sentences that name the branch, each joined by the next sentence when that one opens with a
+# pronoun ("<branch> is held back. It sits on ..."). A branch whose stated reasons include "stacked
+# on unpushed work" (a STACK_RE verb and an UNPUSHED_RE object, in one sentence) is reported, unless
+# a sentence naming it also gives a REAL_RE reason (a missing run stamp, failing, untested,
+# unfinished, in review, in conflict). A sentence with no stacking wording keeps passing as before,
+# whatever it says, so a closer that never mentions stacking is judged as it always was. "not
+# ready" is no REAL_RE reason: the incident's closers called the stacked branch not ready.
+
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?:;])\s+(?=\S)|\n+")
+PRONOUN_START_RE = re.compile(r"^[\s*>`(\-]*(it|its|it's|that|this|that one|this one|they|both|"
+                              r"which|the branch|the latter|the former)\b", re.I)
+STACK_RE = re.compile(r"\b(sits?|sitting|sat|stacked|stacks?|stacking|built|builds|based|rebased|"
+                      r"rests?|resting|depends?|depending|dependent|dependency|atop|on top of|"
+                      r"waits?|waiting|behind|after|above|requires?|needs?|blocked)\b", re.I)
+UNPUSHED_RE = re.compile(r"\b(unpushed|un-pushed|not (yet )?(been )?pushed|not on (the )?remote|"
+                         r"not on origin|base branch|parent branch|pushed first|goes? (out|up) "
+                         r"first|land(s|ed)? first|merged first)\b", re.I)
+REAL_RE = re.compile(r"\b(run stamp|stamp|stamped|unstamped|fail(s|ed|ing|ure)?|red|untested|not "
+                     r"(yet )?(been )?tested|no tests?|unfinished|not (yet )?finished|not done|"
+                     r"incomplete|half[- ]done|wip|work in progress|in progress|broken|review|"
+                     r"conflicts?|conflicting|unverified|not (yet )?verified)\b", re.I)
+BRANCH_TOKEN_RE = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[\w./-]*[\w-])(?![\w/-]|\.\w)")
+
+
+def _sentences(closing: str) -> list[str]:
+    return [s for s in SENTENCE_SPLIT_RE.split(closing) if s and s.strip()]
+
+
+def reason_spans(closing: str, branch: str) -> list[str]:
+    """Each sentence of `closing` that names `branch`, joined by the next when that one opens with a
+    pronoun and does not name the branch itself."""
+    sentences = _sentences(closing)
+    spans = []
+    for i, sentence in enumerate(sentences):
+        if not _names(sentence, branch):
+            continue
+        span = sentence
+        if (i + 1 < len(sentences) and PRONOUN_START_RE.match(sentences[i + 1])
+                and not _names(sentences[i + 1], branch)):
+            span += " " + sentences[i + 1]
+        spans.append(span)
+    return spans
+
+
+def _stacked_sentence(text: str) -> bool:
+    return any(STACK_RE.search(s) and UNPUSHED_RE.search(s) for s in _sentences(text))
+
+
+def stacked_only(closing: str, branch: str) -> list[str] | None:
+    """When the reasons `closing` gives for withholding `branch` say it sits on other unpushed work
+    and give no real one, the other branch names those reasons mention (its bases, maybe none);
+    else None."""
+    spans = reason_spans(closing, branch)
+    if not any(_stacked_sentence(s) for s in spans):
+        return None
+    if any(REAL_RE.search(s) for s in spans):
+        return None
+    bases: list[str] = []
+    for span in spans:
+        for m in BRANCH_TOKEN_RE.finditer(span):
+            name = m.group(1)
+            if name != branch and name not in bases:
+                bases.append(name)
+    return bases
+
+
 def judge(closing: str, pending: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """The pending `(label, tip)` that no `authorize` sha of `closing` covers and that `closing`
-    does not name; [] when the closer hands over no `authorize <sha>`."""
+    does not name, or names with no reason but sitting on other unpushed work; [] when the closer
+    hands over no `authorize <sha>`."""
     shas = asked_shas(closing)
     if not shas:
         return []
     missing = []
     for label, tip in pending:
         branch = label.split(" (in ", 1)[0]
-        if any(tip.startswith(s) for s in shas) or _names(closing, branch):
+        if any(tip.startswith(s) for s in shas):
+            continue
+        if _names(closing, branch) and stacked_only(closing, branch) is None:
             continue
         missing.append((label, tip))
     return missing
 
 
-def facts_line(missing: list[tuple[str, str]]) -> str:
-    return TAG + "\t".join(f"{label}: authorize {tip}".replace("\t", " ").replace("\n", " ")
-                           for label, tip in missing)
+#: The words the facts line marks a stacked-only branch with; the policy keys its advice on them.
+STACKED_NOTE = "withheld only for sitting on other unpushed work, which blocks no push"
+
+
+def stacked_notes(closing: str, missing: list[tuple[str, str]], where: dict[str, str],
+                  git: Git | None = None) -> dict[str, list[tuple[str, str | None]]]:
+    """For each missing label whose only stated reason is stacking: the branch names its reasons
+    mention, each with its local tip in the branch's repository (`where[label]`, from
+    `pending_tips`), or None when no such branch is there (a path, say); the facts line shows only
+    the resolved ones. Under the override, the tips come from the override's mapping."""
+    notes: dict[str, list[tuple[str, str | None]]] = {}
+    override = os.environ.get(OVERRIDE_ENV)
+    mapping: dict = {}
+    if override is not None:
+        try:
+            mapping = json.loads(override or "{}")
+        except ValueError:
+            mapping = {}
+        mapping = mapping if isinstance(mapping, dict) else {}
+    for label, _tip in missing:
+        branch = label.split(" (in ", 1)[0]
+        if not _names(closing, branch):
+            continue
+        bases = stacked_only(closing, branch)
+        if bases is None:
+            continue
+        resolved: list[tuple[str, str | None]] = []
+        for base in bases:
+            tip: str | None
+            if override is not None:
+                got = mapping.get(base)
+                tip = got.lower() if isinstance(got, str) else None
+            else:
+                directory = where.get(label, "")
+                git = git or Git()
+                got = git.out(directory, ["rev-parse", "--verify", "-q", f"refs/heads/{base}"]) \
+                    if directory else None
+                tip = got.lower() if got else None
+            resolved.append((base, tip))
+        notes[label] = resolved
+    return notes
+
+
+def facts_line(missing: list[tuple[str, str]],
+               notes: dict[str, list[tuple[str, str | None]]] | None = None) -> str:
+    entries = []
+    for label, tip in missing:
+        entry = f"{label}: authorize {tip}"
+        if notes and label in notes:
+            bases = [f"base {b}: authorize {t}" for b, t in notes[label] if t]
+            entry += f" ({STACKED_NOTE}" + ("; " + "; ".join(bases) if bases else "") + ")"
+        entries.append(entry.replace("\t", " ").replace("\n", " "))
+    return TAG + "\t".join(entries)
 
 
 def _event_cwd() -> str:
@@ -357,9 +492,10 @@ def stop_signal(hook) -> None:
         commits += resolve_offered(offers, dirs, git)
     if not commits:
         return
-    missing = judge(closing, pending_tips(commits, home, git))
+    where: dict[str, str] = {}
+    missing = judge(closing, pending_tips(commits, home, git, where))
     if missing:
-        print(facts_line(missing))
+        print(facts_line(missing, stacked_notes(closing, missing, where, git)))
 
 
 # --- selftest -----------------------------------------------------------------------------------
@@ -434,6 +570,52 @@ def selftest() -> int:
     case("nothing pending", judge(f"authorize {a}", []), [])
     case("the facts line", facts_line([("feat/old", b), ("fix/cfg (in /x)", c)]),
          f"{TAG}feat/old: authorize {b}\tfix/cfg (in /x): authorize {c}")
+
+    # A branch named only because it sits on other unpushed work is not excused.
+    tail = ("fix/tail-helper-through-variable (in /home/u/.config/cupcake)", c)
+    stack = [("feat/new", a), tail]
+    incident = (f"authorize {a}\n\nfix/tail-helper-through-variable is held back: it sits on nine "
+                "unpushed `feat/live-state-fresh-check` commits.")
+    case("the stacking incident: named, but only for sitting on unpushed commits, halts",
+         judge(incident, stack), [tail])
+    case("... and its base is read from the reason",
+         stacked_only(incident, "fix/tail-helper-through-variable"),
+         ["feat/live-state-fresh-check"])
+    case("the reason in the next sentence, opened by a pronoun, counts as the branch's",
+         judge(f"authorize {a}\nfix/tail-helper-through-variable is held back. It is stacked on "
+               "feat/live-state-fresh-check, which is not pushed yet.", stack), [tail])
+    for wording in ("depends on feat/base, which is unpushed",
+                    "is built on top of the unpushed feat/base",
+                    "waits for its base branch to go out first",
+                    "is stacked on top of 9 unpushed commits"):
+        case(f"stacking wording halts: {wording!r}",
+             judge(f"authorize {a}\nfix/tail-helper-through-variable {wording}.", stack), [tail])
+    case("stacked and missing its run stamp passes (the stamp is a real reason)",
+         judge(f"authorize {a}\nfix/tail-helper-through-variable sits on unpushed feat/base "
+               "commits and has no run stamp yet.", stack), [])
+    case("stacked, with a real reason in another sentence naming it, passes",
+         judge(f"authorize {a}\nfix/tail-helper-through-variable sits on unpushed commits.\n"
+               "fix/tail-helper-through-variable also fails its selftest.", stack), [])
+    for wording in ("is not finished", "is untested", "waits on review",
+                    "has a merge conflict with main"):
+        case(f"a real reason alone still passes: {wording!r}",
+             judge(f"authorize {a}\nfix/tail-helper-through-variable {wording}.", stack), [])
+    case("'not ready' on top of stacking is no real reason",
+         judge(f"authorize {a}\nfix/tail-helper-through-variable is not ready: it sits on "
+               "unpushed work.", stack), [tail])
+    case("a pronoun sentence about another branch does not taint a plain naming",
+         judge(f"authorize {a}\nfix/tail-helper-through-variable waits on its run stamp.\n"
+               "feat/new is stacked on unpushed commits. It goes too.", stack), [])
+    case("a stacking sentence that does not name the branch is not its reason",
+         judge(f"authorize {a}\nfeat/x sits on unpushed work.\n"
+               "fix/tail-helper-through-variable is not tested.", stack), [])
+    case("the stacked facts line carries the note and the base's phrase",
+         facts_line([tail], {tail[0]: [("feat/live-state-fresh-check", b), ("scripts/x", None)]}),
+         f"{TAG}{tail[0]}: authorize {c} ({STACKED_NOTE}; base feat/live-state-fresh-check: "
+         f"authorize {b})")
+    case("... and with no base resolved, the note alone",
+         facts_line([tail], {tail[0]: [("scripts/x", None)]}),
+         f"{TAG}{tail[0]}: authorize {c} ({STACKED_NOTE})")
 
     # A background commit: the tool_result names only the output file, which holds the line.
     with tempfile.TemporaryDirectory(prefix="authorize-all-pending-bg-") as bgdir:
@@ -604,6 +786,12 @@ def selftest() -> int:
                          run(f"authorize {pend}\nauthorize {second}", repo), "")
                     case("signal: the other named passes",
                          run(f"authorize {pend}\n\nfeat/second waits on its run stamp.", repo), "")
+                    case("signal: the other named only as stacked on unpushed work halts, with "
+                         "its base's tip read from git",
+                         run(f"authorize {pend}\n\nfeat/second is held back: it sits on unpushed "
+                             "feat/pending commits.", repo),
+                         f"{TAG}feat/second: authorize {second} ({STACKED_NOTE}; base "
+                         f"feat/pending: authorize {pend})")
                     case("signal: no authorize line says nothing", run("Both are unpushed.", repo), "")
                     case("signal: a branch of another repository offered by an earlier closer, "
                          "with no commit in the transcript, halts too",
@@ -650,7 +838,8 @@ def replay(path: str, at: str = "", cwd: str = "") -> int:
     dirs = home + [d for d in session_repo_dirs(scan.split_turns(events), closing, cwd)
                    if d not in home]
     resolved = resolve_offered(offers, dirs, reader)
-    pending = pending_tips(commits + resolved, home, reader)
+    where: dict[str, str] = {}
+    pending = pending_tips(commits + resolved, home, reader, where)
     missing = judge(closing, pending)
     print(f"{len(commits)} committed in the transcript, {len(offers)} offered shas resolved to "
           f"{len(resolved)} branches, {len(pending)} pending now, {len(missing)} not covered "
@@ -659,7 +848,8 @@ def replay(path: str, at: str = "", cwd: str = "") -> int:
         print(f"  offered {sha[:12]} is the tip of {branch} in {where[0] if where else '-'}")
     for label, tip in pending:
         print(f"  pending {label} {tip}")
-    print(facts_line(missing) if missing else "no halt")
+    print(facts_line(missing, stacked_notes(closing, missing, where, reader))
+          if missing else "no halt")
     return 0
 
 
