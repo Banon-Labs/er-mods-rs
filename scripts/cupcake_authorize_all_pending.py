@@ -550,9 +550,13 @@ def selftest() -> int:
                     [("feat/pending", short(repo, "feat/pending"), [])], [tmp]), [])
                 case("a spent budget reads nothing", pending_tips(commits, [str(repo)], Git(0)), [])
                 cfg_tip = tip(other, "fix/cfg")
+                # A prefix of main's tip with its 8th digit changed: appending a fixed digit
+                # matched the tip whenever that digit happened to be it, one run in 16.
+                main_tip = tip(other, "main")
+                not_tip = main_tip[:7] + ("1" if main_tip[7] == "0" else "0")
                 case("an offered sha resolves to its branch in the repository that has it, and a "
                      "sha that is no tip resolves to nothing",
-                     resolve_offered([cfg_tip[:12], short(other, "main") + "0"],
+                     resolve_offered([cfg_tip[:12], not_tip],
                                      [str(repo), str(other), str(wt)]),
                      [("fix/cfg", cfg_tip[:12], [str(other)])])
                 case("the incident's d03232d6: a branch committed before the transcript, known "
