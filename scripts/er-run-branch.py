@@ -208,6 +208,54 @@ def run_script(script: str, *args: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+# A save root on a systemd automount (`x-systemd.automount`, e.g. the CIFS share under
+# /mnt/net/librus-home, idle-unmounted after 300 s) blocks its first access while the mount runs.
+# Measured: "CIFS: Attempting to mount //LibrusNovus.local/home" at 12:39:17, the er-pick-save step
+# killed by its 28 s bound at 12:39:45, the same command 0.08 s right after. So the root is listed
+# first under its own budget, and the picker step keeps its 28 s bound for decoding only.
+#
+# Killing a blocked probe does not cancel the mount: systemd owns the mount job, so the next probe
+# finds it further along. Each probe is one bounded slice; the budget is wall-clock, and the last
+# slice can run past it by at most one slice.
+SAVE_ROOT_PROBE_SLICE_SECONDS = 20
+SAVE_ROOT_MOUNT_BUDGET_SECONDS = 120.0
+SAVE_ROOT_PROBE = "import os, sys; os.listdir(sys.argv[1])"
+
+
+def probe_save_root(path: Path) -> None:
+    """List `path` in a child, raising `subprocess.TimeoutExpired` while it still blocks.
+
+    A child, not this process: a listing stuck on a mounting share cannot be interrupted in-process.
+    How the listing ends (found, missing, refused) is not judged here; er-pick-save reports that.
+    """
+    subprocess.run(
+        [sys.executable, "-c", SAVE_ROOT_PROBE, str(path)],
+        capture_output=True,
+        timeout=SAVE_ROOT_PROBE_SLICE_SECONDS,
+    )
+
+
+def await_save_root(path: Path, probe=probe_save_root, clock=time.monotonic) -> int:
+    """Wait until listing `path` stops blocking; return the number of probes it took.
+
+    Raises RuntimeError naming the root when it is still blocking after the budget.
+    """
+    deadline = clock() + SAVE_ROOT_MOUNT_BUDGET_SECONDS
+    probes = 0
+    while True:
+        probes += 1
+        try:
+            probe(path)
+            return probes
+        except subprocess.TimeoutExpired:
+            if clock() >= deadline:
+                raise RuntimeError(
+                    f"the save root {path} still blocked after {probes} listings of "
+                    f"{SAVE_ROOT_PROBE_SLICE_SECONDS}s ({SAVE_ROOT_MOUNT_BUDGET_SECONDS:.0f}s "
+                    "budget): a network or automounted filesystem that never finished mounting"
+                ) from None
+
+
 def companion_artifacts(packages: list[str]) -> list[tuple[str, str]]:
     """`(package, file)` of every executable a shell in `packages` spawns beside it.
 
@@ -903,6 +951,10 @@ def resolve_configured_save() -> dict:
     save_file, slot = configured_save_selection()
     default_user_save = save_file is None
     search_dir = save_file.parent if save_file else default_user_save_dir()
+
+    # The configured root may sit on an automounted share that is still mounting; that wait has
+    # its own budget so the bounded decode below is not what pays for it.
+    await_save_root(search_dir)
 
     # `--slot`, not `--all`: this gate needs one character's identity, and decoding every occupied
     # slot of every eligible file took 67s of CPU against a 28s step bound (2026-09-17). The
@@ -2095,9 +2147,11 @@ def selftest() -> int:
 
     def gate_refusal(code: int, out: str, err: str) -> str | None:
         saved = {
-            name: globals()[name] for name in ("run_script", "configured_save_selection", "game_dir")
+            name: globals()[name]
+            for name in ("run_script", "configured_save_selection", "game_dir", "await_save_root")
         }
         globals()["run_script"] = lambda *_args: (code, out, err)
+        globals()["await_save_root"] = lambda _path: 1
         globals()["configured_save_selection"] = lambda: (gate_save, 0)
         globals()["game_dir"] = lambda: Path("/selftest/game")
         try:
@@ -2127,6 +2181,71 @@ def selftest() -> int:
         and other["save_file"] in refusal
         and "no occupied character" not in refusal,
         f"a decode of a different container than the configured one says so ({refusal})",
+    )
+
+    # A save root still automounting. The fake probe blocks (times out) for its first slices, as
+    # the CIFS share did for 28 s; the fake clock moves one slice per probe, so no real mount and
+    # no real wait is involved.
+    def mount_wait(blocked_slices: int) -> tuple[int | None, str | None, int]:
+        now = [0.0]
+        calls = [0]
+
+        def probe(_path: Path) -> None:
+            calls[0] += 1
+            now[0] += SAVE_ROOT_PROBE_SLICE_SECONDS
+            if calls[0] <= blocked_slices:
+                raise subprocess.TimeoutExpired("probe", SAVE_ROOT_PROBE_SLICE_SECONDS)
+
+        try:
+            return await_save_root(Path("/selftest/share"), probe, lambda: now[0]), None, calls[0]
+        except RuntimeError as refusal:
+            return None, str(refusal), calls[0]
+
+    probes, refusal, _ = mount_wait(2)
+    check(
+        probes == 3 and refusal is None,
+        f"a save root that blocks for {2 * SAVE_ROOT_PROBE_SLICE_SECONDS}s while mounting, longer "
+        f"than the {SUBPROCESS_TIMEOUT}s step bound, is waited for (probes={probes}, {refusal})",
+    )
+    probes, refusal, _ = mount_wait(0)
+    check(probes == 1 and refusal is None, "a save root already reachable costs one probe")
+    _, refusal, calls = mount_wait(10_000)
+    check(
+        refusal is not None
+        and "/selftest/share" in refusal
+        and calls * SAVE_ROOT_PROBE_SLICE_SECONDS
+        <= SAVE_ROOT_MOUNT_BUDGET_SECONDS + 2 * SAVE_ROOT_PROBE_SLICE_SECONDS,
+        f"a save root that never finishes mounting is refused near the budget ({calls} probes, {refusal})",
+    )
+    check(
+        0 < SAVE_ROOT_PROBE_SLICE_SECONDS <= SUBPROCESS_TIMEOUT
+        and SAVE_ROOT_MOUNT_BUDGET_SECONDS > SUBPROCESS_TIMEOUT,
+        "each mount probe stays under the step ceiling while the mount budget exceeds it",
+    )
+    with tempfile.TemporaryDirectory() as raw:
+        check(await_save_root(Path(raw)) == 1, "the real probe lists a local directory in one probe")
+        check(
+            await_save_root(Path(raw) / "missing") == 1,
+            "a missing root is not waited on; er-pick-save reports it",
+        )
+    # The wait runs before the bounded decode, on the directory the decode searches.
+    order: list[str] = []
+    saved = {name: globals()[name] for name in ("run_script", "configured_save_selection", "await_save_root")}
+    globals()["configured_save_selection"] = lambda: (gate_save, 0)
+    globals()["await_save_root"] = lambda path: order.append(f"wait {path}") or 1
+    globals()["run_script"] = lambda *args: (
+        order.append(f"decode {args[-1]}") or (0, json.dumps({"count": 0, "targets": []}), "")
+    )
+    try:
+        try:
+            resolve_configured_save()
+        except RuntimeError:
+            pass
+    finally:
+        globals().update(saved)
+    check(
+        order == [f"wait {gate_save.parent}", f"decode {gate_save.parent}"],
+        f"the save root is waited for before er-pick-save decodes it ({order})",
     )
 
     # `--stamp-only`. Each fake evidence check writes into the watched directory, so every wait
