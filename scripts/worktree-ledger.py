@@ -174,10 +174,44 @@ def main_checkout(repo: str) -> str:
 
 # --- processes -------------------------------------------------------------------------------------
 
+SCRIPT_COMMS = ("python", "bash", "zsh", "sh", "fish", "dash")
+
+
+def proc_ppid(pid: int) -> int | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    try:
+        return int(stat[stat.rfind(")") + 2:].split()[1])  # field 4, ppid
+    except (IndexError, ValueError):
+        return None
+
+
+def own_script_chain(pid: int | None = None, ppid=None, comm=None) -> set[int]:
+    """This process and the scripts and shells that started it, up to the first other ancestor.
+
+    merge-when-ready runs the cleanup from the shell that started it, and that shell's cwd is often
+    the very worktree the merged PR left: counted as live processes inside, they kept every such
+    worktree (its own run printed `kept (active: live process inside: ... python3, ... zsh, ...
+    python3)` for three merges in a row). The chain stops at the first ancestor that is not a
+    python or a shell, so Claude Code itself, an editor or a game is still counted."""
+    pid = os.getpid() if pid is None else pid
+    ppid = ppid or proc_ppid
+    comm = comm or proc_comm
+    chain = {pid}
+    cur = ppid(pid)
+    while cur and cur > 1 and cur not in chain and comm(cur).startswith(SCRIPT_COMMS):
+        chain.add(cur)
+        cur = ppid(cur)
+    return chain
+
+
 def process_cwds() -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
+    own = own_script_chain()
     for name in os.listdir("/proc"):
-        if not name.isdigit():
+        if not name.isdigit() or int(name) in own:
             continue
         try:
             cwd = os.readlink(f"/proc/{name}/cwd")
@@ -979,6 +1013,15 @@ def selftest() -> int:
         print(("ok   " if cond else "FAIL ") + what)
         if not cond:
             failures.append(what)
+
+    # The cleanup's own chain: python <- python <- zsh, then Claude Code, which stays counted.
+    tree = {50: (40, "python3"), 40: (30, "python3"), 30: (20, "zsh"), 20: (1, "claude"), 1: (0, "systemd")}
+    chain = own_script_chain(50, ppid=lambda p: tree.get(p, (None, ""))[0],
+                             comm=lambda p: tree.get(p, (None, "?"))[1])
+    check(chain == {50, 40, 30}, f"own chain is the scripts and shell, not claude ({sorted(chain)})")
+    chain = own_script_chain(50, ppid=lambda p: {50: 7}.get(p), comm=lambda p: "nvim")
+    check(chain == {50}, f"own chain stops at a non-script parent ({sorted(chain)})")
+    check(os.getpid() not in {pid for pid, _ in process_cwds()}, "process_cwds leaves out this process")
 
     with tempfile.TemporaryDirectory(prefix="worktree-ledger-selftest-") as tmp:
         t = Path(tmp)
