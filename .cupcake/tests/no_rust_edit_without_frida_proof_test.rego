@@ -1121,6 +1121,54 @@ test_deny_the_agent_issuing_a_waiver if {
 	))
 }
 
+# --- two waivers recorded together, judged from Bash ---------------------------------------------
+#
+# Waivers for er-quickload and er-quit-menu-core, recorded a second apart. An Edit of er-quickload
+# was admitted, while `cd <worktree>/crates/er-quickload/src && sed -i ... constants/<f>.rs` was
+# refused with `PROVEN waiver crate=er-quit-menu-core`: the reader found no literal `crates/**.rs`
+# path in the command, judged no crate, and printed the newest record in the log. The reader now
+# judges every crate a command names (a `cd` operand, a directory, the cwd) against its own newest
+# record, and the verdicts below are what it prints for that log, copied from
+# `scripts/er-frida-evidence.py --check` (its selftest asserts the same cases).
+TWO_WAIVER_CD_SED := "cd /home/u/er-mods-rs/.claude/worktrees/a/crates/er-quickload/src && sed -i '1i use super::*;' constants/anti_debug.rs"
+
+TWO_WAIVER_SED := "sed -i 's/a/b/' crates/er-quickload/src/lib.rs"
+
+TWO_WAIVER_BOTH_SED := "sed -i 's/a/b/' crates/er-quickload/src/lib.rs crates/er-quit-menu-core/src/lib.rs"
+
+PROVEN_WAIVER_QUICKLOAD := "PROVEN waiver crate=er-quickload reason='include! to mod conversion, no behavior change'"
+
+PROVEN_WAIVER_BOTH := "PROVEN waiver crate=er-quickload,er-quit-menu-core per-crate: PROVEN waiver crate=er-quickload reason='include! to mod conversion, no behavior change' | PROVEN waiver crate=er-quit-menu-core reason='remove unread portrait_loaded_slot seam, no behavior change'"
+
+PROVEN_WAIVER_QUIT_MENU := "PROVEN waiver crate=er-quit-menu-core reason='remove unread portrait_loaded_slot seam, no behavior change'"
+
+test_allow_a_bash_sed_of_the_first_of_two_waived_crates if {
+	count(guard.deny) == 0 with input as bash_event(TWO_WAIVER_SED, PROVEN_WAIVER_QUICKLOAD)
+}
+
+test_allow_a_bash_sed_after_a_cd_into_the_first_of_two_waived_crates if {
+	count(guard.deny) == 0 with input as bash_event_in(
+		TWO_WAIVER_CD_SED,
+		PROVEN_WAIVER_QUICKLOAD,
+		"/home/u/er-mods-rs/.claude/worktrees/a",
+	)
+}
+
+test_allow_a_bash_sed_of_both_waived_crates_on_the_per_crate_verdict if {
+	count(guard.deny) == 0 with input as bash_event(TWO_WAIVER_BOTH_SED, PROVEN_WAIVER_BOTH)
+}
+
+# The verdict the old reader printed for that command still refuses it: the scope check in the
+# policy is what keeps one crate's waiver from opening another's files.
+test_deny_a_bash_sed_of_one_crate_on_the_other_crates_waiver if {
+	denied(bash_event_in(TWO_WAIVER_CD_SED, PROVEN_WAIVER_QUIT_MENU, "/home/u/er-mods-rs/.claude/worktrees/a"))
+}
+
+# A per-crate verdict listing one crate does not open the other crate the command writes.
+test_deny_the_unlisted_crate_of_a_two_crate_bash_sed if {
+	denied(bash_event(TWO_WAIVER_BOTH_SED, concat("", [PROVEN_WAIVER_QUICKLOAD, " ; still shut: er-quit-menu-core: UNPROVEN spent-by-commit x"])))
+}
+
 test_allow_the_agent_reading_the_verdict if {
 	count(guard.deny) == 0 with input as bash_event("python3 scripts/er-frida-evidence.py --check", UNPROVEN_NOTHING)
 }
