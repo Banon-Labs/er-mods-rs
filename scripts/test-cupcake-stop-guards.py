@@ -1680,6 +1680,45 @@ CASES = [
         (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
     ),
     Case(
+        "authorize_all_pending_stacked.jsonl",
+        "base feat/live-state-fresh-check: authorize 9f0e1d2c3b4a59687766554433221100ffeeddcc",
+        "the stacking incident: the closer names the cupcake-config branch, but its only reason is "
+        "that \"it sits on nine unpushed `feat/live-state-fresh-check` commits\" (user: \"How is "
+        "that a valid reason?\"); it halts and hands over the base's `authorize` line too",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_PENDING_OVERRIDE",
+                json.dumps({
+                    "fix/tail-helper-through-variable": "5e1c0a9d8b7a6f5e4d3c2b1a0918273645546372",
+                    "feat/live-state-fresh-check": "9f0e1d2c3b4a59687766554433221100ffeeddcc",
+                }),
+            ),
+        ),
+    ),
+    Case(
+        "authorize_all_pending_stacked.jsonl",
+        None,
+        "the same closer once the stacked branch is pushed (nothing pinned pending): must NOT halt",
+        (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
+    ),
+    Case(
+        "authorize_all_pending_stacked_real_reason.jsonl",
+        None,
+        "the same stacked wording, but the sentence also says the branch's selftest fails, a real "
+        "reason to withhold it: must NOT halt",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_PENDING_OVERRIDE",
+                json.dumps({
+                    "fix/tail-helper-through-variable": "5e1c0a9d8b7a6f5e4d3c2b1a0918273645546372",
+                    "feat/live-state-fresh-check": "9f0e1d2c3b4a59687766554433221100ffeeddcc",
+                }),
+            ),
+        ),
+    ),
+    Case(
         "authorize_all_pending_named.jsonl",
         None,
         "the other branch still pending, but the closer names it and says why it is held back: "
