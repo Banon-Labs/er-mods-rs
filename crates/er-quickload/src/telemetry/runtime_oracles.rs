@@ -1,20 +1,30 @@
-// Runtime telemetry and in-process oracle writers, as include files sharing the flat `telemetry`
-// module namespace.
+// Runtime telemetry and in-process oracle writers. The submodules share the `telemetry` namespace
+// through `use super::*`, and their items are re-exported into it below.
 
-include!("runtime_oracles/bootstrap.rs");
-include!("runtime_oracles/write_telemetry.rs");
-include!("runtime_oracles/game_man_snapshot.rs");
-include!("runtime_oracles/write_oracle.rs");
-include!("runtime_oracles/portrait_framing_oracles.rs");
-include!("runtime_oracles/portrait_bridge_hold_oracles.rs");
-include!("runtime_oracles/write_title_load_route_oracles.rs");
-include!("runtime_oracles/oracles_engine_loop.rs");
-include!("runtime_oracles/oracles_character_identity.rs");
-include!("runtime_oracles/oracles_render_state.rs");
-include!("runtime_oracles/oracles_title_visuals.rs");
-include!("runtime_oracles/oracles_loading_cover.rs");
-include!("runtime_oracles/oracles_portrait_pipeline.rs");
-include!("runtime_oracles/oracles_loading_screen_live.rs");
-include!("runtime_oracles/write_game_module_oracles.rs");
-#[cfg(test)]
-include!("runtime_oracles/write_game_module_oracles_tests.rs");
+#[allow(unused_imports)]
+use super::*;
+
+mod bootstrap;
+mod game_man_snapshot;
+mod oracles_character_identity;
+mod oracles_engine_loop;
+mod oracles_loading_cover;
+mod oracles_loading_screen_live;
+mod oracles_portrait_pipeline;
+mod oracles_render_state;
+mod oracles_title_visuals;
+mod portrait_bridge_hold_oracles;
+mod portrait_framing_oracles;
+mod write_game_module_oracles;
+mod write_oracle;
+mod write_telemetry;
+mod write_title_load_route_oracles;
+
+#[allow(unused_imports)]
+pub(crate) use self::{
+    bootstrap::*, game_man_snapshot::*, oracles_character_identity::*, oracles_engine_loop::*,
+    oracles_loading_cover::*, oracles_loading_screen_live::*, oracles_portrait_pipeline::*,
+    oracles_render_state::*, oracles_title_visuals::*, portrait_bridge_hold_oracles::*,
+    portrait_framing_oracles::*, write_game_module_oracles::*, write_oracle::*, write_telemetry::*,
+    write_title_load_route_oracles::*,
+};

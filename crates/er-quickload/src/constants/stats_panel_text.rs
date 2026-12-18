@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // === Stats-panel native text =====================================================================
 // The character's attributes as text on the ProfileSelect rows, in the game's own font. The 05_010
 // GFX edit (`er_gfx::title_05_010`) removes the 128px face box and adds an `ErStats` DefineEditText
@@ -64,32 +67,32 @@ pub(crate) const GFX_TEXT_DOC_CONTENT_HEIGHT_OFFSET: usize = 0xc4;
 /// `GFx::TextField`/text document reflow routine. It recomputes layout bounds from the source bounds,
 /// refreshes wrapping/alignment, updates scroll range, and invalidates the backing render state.
 pub(crate) const GFX_TEXT_DOC_REFLOW_RVA: usize = 0x114f470;
-/// Re-entrancy guard for the row-populate hook's `ErStats` push (its resolve re-enters the named-child
-/// binder hook): skip the push block while set.
-pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_IN_PROGRESS;
-/// Count of row populates observed (PlayerName trigger fired) while the stats panel is on (oracle).
-pub(crate) use er_telemetry_core::counters::PROFILE_STATS_ROW_POPULATES;
-/// Count of successful ErStats pushes (assign resolved an editable field and SetText accepted) (oracle).
-pub(crate) use er_telemetry_core::counters::PROFILE_STATS_SETTEXT_SUBS;
+/// Count of native `PlayerName` SetText attempts made from the per-slot save-name cache.
+pub(crate) use er_telemetry_core::counters::PROFILE_PLAYER_NAME_PUSH_ATTEMPTS;
+/// Count of rejected native `PlayerName` SetText pushes.
+pub(crate) use er_telemetry_core::counters::PROFILE_PLAYER_NAME_PUSH_FAILURES;
+/// Count of successful native `PlayerName` SetText pushes.
+pub(crate) use er_telemetry_core::counters::PROFILE_PLAYER_NAME_SETTEXT_SUBS;
+/// Count of slot names decoded from the live `.sl2` cache.
+pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_NAMES_DECODED;
 /// Count of push attempts that failed (field missing -- e.g. GFX edit not served -- or SetText
 /// rejected the value) (oracle).
 pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_FAILURES;
-/// Count of native `PlayerName` SetText attempts made from the per-slot save-name cache.
-pub(crate) use er_telemetry_core::counters::PROFILE_PLAYER_NAME_PUSH_ATTEMPTS;
-/// Count of successful native `PlayerName` SetText pushes.
-pub(crate) use er_telemetry_core::counters::PROFILE_PLAYER_NAME_SETTEXT_SUBS;
-/// Count of rejected native `PlayerName` SetText pushes.
-pub(crate) use er_telemetry_core::counters::PROFILE_PLAYER_NAME_PUSH_FAILURES;
-/// Count of slot names decoded from the live `.sl2` cache.
-pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_NAMES_DECODED;
-/// Count of pushes skipped fail-closed because the resolved component at proxy+0x8 was not a live
-/// image-vtabled object (a stale vtable crashes the SetText wrapper's unvalidated `call *0x8(vt)`)
-/// (oracle).
-pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_STALE_SKIPS;
+/// Re-entrancy guard for the row-populate hook's `ErStats` push (its resolve re-enters the named-child
+/// binder hook): skip the push block while set.
+pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_IN_PROGRESS;
 /// Last stale component pointer observed by the fail-closed guard.
 pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_STALE_LAST_COMP;
 /// Last stale component's vtable pointer observed by the fail-closed guard.
 pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_STALE_LAST_VT;
+/// Count of pushes skipped fail-closed because the resolved component at proxy+0x8 was not a live
+/// image-vtabled object (a stale vtable crashes the SetText wrapper's unvalidated `call *0x8(vt)`)
+/// (oracle).
+pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_STALE_SKIPS;
+/// Count of row populates observed (PlayerName trigger fired) while the stats panel is on (oracle).
+pub(crate) use er_telemetry_core::counters::PROFILE_STATS_ROW_POPULATES;
+/// Count of successful ErStats pushes (assign resolved an editable field and SetText accepted) (oracle).
+pub(crate) use er_telemetry_core::counters::PROFILE_STATS_SETTEXT_SUBS;
 /// Row-populate template (2.7.2.0 `FUN_140876c80`).
 /// `longlong(rowModel* rcx, SceneObjProxy* rdx, undefined8 r8, undefined8 r9)`. The only writer of
 /// the per-row PlayerName/Level/Location/PlayTime fields, called once per visible ProfileSelect row.
@@ -198,8 +201,7 @@ pub(crate) const CSSCALEFORMVALUE_DATATYPE_20_OFFSET: usize = 0x20;
 /// `eldenring.exe+0x251c4b4` -> `+0x251c480` -> our DLL). Ruling out these two targets turns that
 /// into an error string.
 pub(crate) const PURECALL_RVA: usize = er_game_base::rva::PURECALL_RVA;
-pub(crate) const PURECALL_CRASH_HANDLER_RVA: usize =
-    er_game_base::rva::PURECALL_CRASH_HANDLER_RVA;
+pub(crate) const PURECALL_CRASH_HANDLER_RVA: usize = er_game_base::rva::PURECALL_CRASH_HANDLER_RVA;
 
 /// True when an about-to-be-called vtable slot is the pure-virtual trap, i.e. the object behind it
 /// has been destructed. Check this before every indirect call through a resolved component.
@@ -217,31 +219,30 @@ pub(crate) fn dispatch_target_is_purecall(target: usize, base: usize) -> bool {
     );
     target == purecall || target == crash_handler
 }
+/// Count of summary populates handed back to the game untouched because the row is not ours (oracle).
+pub(crate) use er_telemetry_core::counters::PROFILE_FOREIGN_SUMMARY_ROWS;
+/// Count of summary populates on our own edited ProfileSelect row template (oracle).
+pub(crate) use er_telemetry_core::counters::PROFILE_OWN_SUMMARY_ROWS;
 /// Count of rows with no character on which the hide was driven for at least one of the three
 /// fields; `_NON_DISPLAY` says whether it took effect (oracle). Also arms the symmetric re-show, so
 /// the vanilla path is untouched until it is non-zero.
 pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_HIDDEN_ROWS;
+/// Last GFx value type observed by the visibility path (diagnostic companion to the counter above).
+pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_LAST_DATATYPE;
+/// Count of per-field visibility calls whose resolved value was not a display object, i.e. calls the
+/// native setter ignored (oracle). Non-zero means this lever does not reach that field.
+pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_NON_DISPLAY;
 /// Count of rows the re-show was driven on (oracle). Row clips are reused across rows and across
 /// windows, so every row that keeps its slot info re-asserts visibility.
 pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_SHOWN_ROWS;
 /// Count of per-field visibility calls skipped fail-closed: the child did not resolve, or the out
 /// proxy did not carry the game's own `CS::SceneObjProxy` vtable (oracle).
 pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_VIS_SKIPS;
-/// Count of per-field visibility calls whose resolved value was not a display object, i.e. calls the
-/// native setter ignored (oracle). Non-zero means this lever does not reach that field.
-pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_NON_DISPLAY;
-/// Last GFx value type observed by the visibility path (diagnostic companion to the counter above).
-pub(crate) use er_telemetry_core::counters::PROFILE_ROW_SLOT_INFO_LAST_DATATYPE;
-/// Count of summary populates handed back to the game untouched because the row is not ours (oracle).
-pub(crate) use er_telemetry_core::counters::PROFILE_FOREIGN_SUMMARY_ROWS;
-/// Count of summary populates on our own edited ProfileSelect row template (oracle).
-pub(crate) use er_telemetry_core::counters::PROFILE_OWN_SUMMARY_ROWS;
 /// Count of text pushes refused because the movie has no child by that name (oracle).
 pub(crate) use er_telemetry_core::counters::PROFILE_STATS_PUSH_MISSING_FIELD;
 pub(crate) static PROFILE_ROW_POPULATE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 /// Trampoline for [`PROFILE_ROW_MODEL_BUILD_RVA`], and its one-shot install latch.
-pub(crate) static PROFILE_ROW_MODEL_BUILD_ORIG: AtomicUsize =
-    AtomicUsize::new(HOOK_ORIGINAL_UNSET);
+pub(crate) static PROFILE_ROW_MODEL_BUILD_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static PROFILE_ROW_MODEL_BUILD_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// Rows whose record was lent a corrected `PlaceName` id by the builder hook (oracle).
 pub(crate) static PROFILE_ROW_PLACE_NAME_REPAIRS: AtomicUsize = AtomicUsize::new(0);
@@ -273,20 +274,20 @@ pub(crate) static PLAYER_GAME_DATA_NAME_GETTER_INSTALLED: AtomicUsize = AtomicUs
 /// `ALREADY_INITIALIZED`. `game_rva_for_hook` is `GetModuleHandleA(NULL)` plus an add and cannot fail.
 pub(crate) static PROFILE_ROW_POPULATE_CLAIMED: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static PLAYER_GAME_DATA_NAME_GETTER_OVERRIDE_LOGGED: AtomicUsize = AtomicUsize::new(0);
-/// Per-slot stats cache state (oracle): 0 = not attempted, 1 = loaded (`.sl2` read + parsed), 2 =
-/// load failed (save unreadable/too small) -- the hook then falls back to the loaded character.
-pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_STATS_CACHE_STATE;
 #[cfg(feature = "quit-rows")]
 /// Count of per-slot cache drops on a save swap (oracle).
 pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_CACHE_INVALIDATIONS;
 #[cfg(feature = "quit-rows")]
 /// Count of per-slot cache refills from picker-held bytes (oracle).
 pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_CACHE_PREVIEW_RELOADS;
+/// Per-slot stats cache state (oracle): 0 = not attempted, 1 = loaded (`.sl2` read + parsed), 2 =
+/// load failed (save unreadable/too small) -- the hook then falls back to the loaded character.
+pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_STATS_CACHE_STATE;
+/// Count of save slots that decoded to a real character in the per-slot stats cache (oracle).
+pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_STATS_DECODED;
 /// Bitmask of save slots the per-slot cache named but could not decode stats for (oracle): the
 /// exact rows that will render a header with an empty attribute line and no `WL`. Non-zero is bad.
 pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_STATS_NAMED_WITHOUT_STATS_MASK;
-/// Count of save slots that decoded to a real character in the per-slot stats cache (oracle).
-pub(crate) use er_telemetry_core::counters::PROFILE_SLOT_STATS_DECODED;
 pub(crate) use er_telemetry_core::counters::TITLE_PRESS_START_BIND_HITS;
 pub(crate) static TITLE_PRESS_START_BIND_LAST_PARENT: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -337,9 +338,9 @@ pub(crate) use er_telemetry_core::counters::TITLE_LOGO_SET_VISIBLE_INSTALLED;
 pub(crate) static TITLE_LOGO_CTOR_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) use er_telemetry_core::counters::TITLE_LOGO_CTOR_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_LOGO_GFX_HIDE_CALLS;
+pub(crate) use er_title_flow::TITLE_LOGO_GFX_HIDE_LAST_CALLER_PHASE;
 pub(crate) use er_title_flow::TITLE_LOGO_GFX_HIDE_LAST_DIALOG;
 pub(crate) use er_title_flow::TITLE_LOGO_GFX_HIDE_LAST_LOGO;
-pub(crate) use er_title_flow::TITLE_LOGO_GFX_HIDE_LAST_CALLER_PHASE;
 pub(crate) static TITLE_LOGO_GFX_HIDE_LAST_REQUESTED_VISIBLE: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 /// Passive observer for `CSScaleformSystem::AcquireMenuResource` (2.7.2.0 `0x140d7bad0`), from the
@@ -348,8 +349,8 @@ pub(crate) static TITLE_LOGO_GFX_HIDE_LAST_REQUESTED_VISIBLE: AtomicUsize =
 pub(crate) const TITLE_MENU_RESOURCE_ACQUIRE_RVA: usize = 0xd7bad0;
 pub(crate) static TITLE_MENU_RESOURCE_ACQUIRE_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::TITLE_MENU_RESOURCE_ACQUIRE_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_MENU_RESOURCE_ACQUIRE_HITS;
+pub(crate) use er_telemetry_core::counters::TITLE_MENU_RESOURCE_ACQUIRE_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_MENU_RESOURCE_ACQUIRE_LOGO_HITS;
 pub(crate) static TITLE_MENU_RESOURCE_ACQUIRE_LAST_THIS: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -368,8 +369,8 @@ pub(crate) const TITLE_SCALEFORM_FILE_OPEN_RVA: usize =
     er_game_base::rva::TITLE_SCALEFORM_FILE_OPEN_RVA;
 pub(crate) static TITLE_SCALEFORM_FILE_OPEN_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_FILE_OPEN_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_FILE_OPEN_HITS;
+pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_FILE_OPEN_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_FILE_OPEN_LOGO_HITS;
 pub(crate) static TITLE_SCALEFORM_FILE_OPEN_LAST_LOADER: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -397,49 +398,47 @@ pub(crate) const SCALEFORM_MEMORY_FILE_CURSOR_OFFSET: usize = 0x24;
 #[allow(dead_code)] // Retained RE offset: decoded struct layout, no live reader today.
 pub(crate) const SCALEFORM_MEMORY_FILE_VALID_OFFSET: usize = 0x28;
 
-
 /// Wwise post-event core (`AK::SoundEngine::PostEvent` shared numeric-id backend):
 /// 2.7.2.0 `0x14223e060`. Hooked to record the sound events the engine submits.
 pub(crate) const SOUND_POST_EVENT_CORE_RVA: usize = 0x223e060;
 pub(crate) static SOUND_POST_EVENT_CORE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_CORE_INSTALLED;
-pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_HITS;
-pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_MUTED_HITS;
-pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_FORWARDED_HITS;
 pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_FIRST_ID;
-pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_LAST_ID;
 pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_FIRST_MUTED_ID;
+pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_FORWARDED_HITS;
+pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_HITS;
+pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_LAST_ID;
 pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_LAST_MUTED_ID;
 pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_LAST_PLAYING_ID;
+pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_MUTED_HITS;
 pub(crate) static SOUND_POST_EVENT_LAST_GAME_OBJECT: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) use er_telemetry_core::counters::SOUND_POST_EVENT_LAST_FLAGS;
 pub(crate) static SOUND_POST_EVENT_LAST_CALLER_RVA: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 
-
 /// 05_010_ProfileSelect runtime edit armed (0/1, with the stats panel): the Scaleform file-open
 /// hook reads the vanilla `05_010_profileselect.gfx` payload out of the native MemoryFile and
 /// applies `er_gfx::title_05_010::stats_panel` -- 6 content-addressed tag edits, all-or-nothing,
 /// fingerprint-verified (`crates/er-gfx/tests/profile_stats.rs`).
 pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_ARMED;
-/// Successful 05_010 runtime-edit serves (native MemoryFile data/len swapped to the derived movie).
-pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_SERVES;
 /// 05_010 runtime-edit failures (unexpected vtable, unreadable payload, parse/edit/write error).
 /// Every failure falls closed to the untouched native file (vanilla ProfileSelect rows).
 pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_FAILURES;
+/// Input provenance: 0 = unclassified, 1 = known vanilla, 2 = unknown input (the live repository
+/// payload may carry trailing bytes after the root End tag, as observed for 05_000).
+pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_INPUT_CLASS;
 /// Observed native 05_010 payload length at first successful read (0 until then).
 pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_INPUT_LEN;
 /// Derived edited movie length (0 until derived).
 pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_OUTPUT_LEN;
-/// Input provenance: 0 = unclassified, 1 = known vanilla, 2 = unknown input (the live repository
-/// payload may carry trailing bytes after the root End tag, as observed for 05_000).
-pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_INPUT_CLASS;
 /// Whether the derived output matches the generated-asset fingerprint
 /// (`er_gfx::title_05_010::EDITED_LEN` + `EDITED_FNV1A64`, the single source of truth): 0 = not derived
 /// yet, 1 = byte-identical, 2 = clean all-or-nothing edit with a different fingerprint (expected after a
 /// game update changes untouched tags).
 pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_OUTPUT_VALIDATED;
+/// Successful 05_010 runtime-edit serves (native MemoryFile data/len swapped to the derived movie).
+pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_SERVES;
 
 /// Scaleform GFx resource/movie constructor (2.7.2.0 `0x14116de70`).
 /// Signature from dump: `resource = f(out_resource, loader_data, file_type, char* url, file_obj,
@@ -447,8 +446,8 @@ pub(crate) use er_telemetry_core::counters::PROFILE_05_010_RUNTIME_EDIT_OUTPUT_V
 pub(crate) const TITLE_SCALEFORM_RESOURCE_CTOR_RVA: usize = 0x116de70;
 pub(crate) static TITLE_SCALEFORM_RESOURCE_CTOR_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_RESOURCE_CTOR_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_RESOURCE_CTOR_HITS;
+pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_RESOURCE_CTOR_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_RESOURCE_CTOR_LOGO_HITS;
 pub(crate) static TITLE_SCALEFORM_RESOURCE_CTOR_LAST_OUT: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -536,11 +535,11 @@ pub(crate) const DESERIALIZE_SLOT_RVA: usize = 0x67c590;
 /// slot -- destructive. The 0x280000 buffer is the save write buffer.
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub(crate) const SAVE_WRITE_TO_SLOT_RVA: usize = 0x67ca50;
-pub(crate) use er_title_flow::GAME_MAN_SAVED_MAP_C30_OFFSET;
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_title_flow::GAME_MAN_RETURN_TITLE_JOB_PREDICATE_BC4_OFFSET;
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_title_flow::GAME_MAN_RETURN_TITLE_JOB_PREDICATE_READY;
+pub(crate) use er_title_flow::GAME_MAN_SAVED_MAP_C30_OFFSET;
 /// submit_play_game 3-phase states: build CSFeMan -> deserialize slot -> re-submit
 /// the real map. Driven one step per game-task tick.
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.

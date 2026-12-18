@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Portrait same-identity bridge hold oracles: what the make-before-break bridge kept across a
 // character switch, and whether anything ever confirmed or refuted it.
 //
@@ -20,7 +23,7 @@
 //       either no character switch happened, or every switch legitimately cleared. Check
 //       `oracle_portrait_loadwin_total` before reading a zero here as a pass.
 
-fn write_portrait_bridge_hold_oracles(body: &mut String) {
+pub(super) fn write_portrait_bridge_hold_oracles(body: &mut String) {
     push_json_usize(
         body,
         "oracle_portrait_bridge_same_identity_holds",

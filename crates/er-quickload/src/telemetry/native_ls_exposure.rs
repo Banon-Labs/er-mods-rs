@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Native loading-screen exposure, measured per frame at Present: when the game's
 // `CS::LoadingScreen` is live and the cover did not draw, the frame is latched as an exposure frame
 // and attributed to the gate that blocked the cover. Telemetry only; nothing here changes what is
@@ -178,7 +181,11 @@ pub(crate) fn native_ls_exposure_write(body: &mut String) {
         NATIVE_LS_EXPOSURE_LAST_STOP_REASON.load(Ordering::SeqCst),
     );
     let gates = (0..NATIVE_LS_GATE_COUNT)
-        .map(|g| NATIVE_LS_EXPOSURE_BY_GATE[g].load(Ordering::SeqCst).to_string())
+        .map(|g| {
+            NATIVE_LS_EXPOSURE_BY_GATE[g]
+                .load(Ordering::SeqCst)
+                .to_string()
+        })
         .collect::<Vec<_>>()
         .join(",");
     body.push_str(&format!(

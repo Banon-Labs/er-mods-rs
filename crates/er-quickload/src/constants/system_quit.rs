@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // ============================================================================================
 /// XInput poll counter, bumped by the XInput poll hook on every fabricated poll to guarantee a
 /// fresh `dwPacketNumber`.
@@ -31,19 +34,19 @@ pub(crate) static FRAME_TIME_EMA_US: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(16_667);
 pub(crate) static FRAME_TIME_WORST_US: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
+/// Cumulative count of frames with real havok displacement >= threshold while supplying input
+/// (`DID_MOVE` = did the character actually move). Unlike MOVE_PROBE_MOVED_FRAMES it does not reset on a
+/// non-moving frame, so `DID_MOVE > 0` means "moved at least once under our input". Reset per load epoch.
+pub(crate) use er_telemetry_core::counters::DID_MOVE_FRAMES;
 /// Load epoch the worst-frame-time window is scoped to (reset the worst tracker when the epoch changes).
 pub(crate) use er_telemetry_core::counters::FRAME_TIME_WORST_EPOCH;
+/// The load epoch (fresh_deser_count) the current probe is bound to, so it resets per load.
+pub(crate) use er_telemetry_core::counters::MOVE_PROBE_EPOCH;
 /// Current consecutive-moved-frame count of the in-flight move probe (for the oracle/report).
 pub(crate) use er_telemetry_core::counters::MOVE_PROBE_MOVED_FRAMES;
 /// Frames the probe wrote the forward stick into a live pad device. If this climbs while DID_MOVE
 /// stays 0, the injection layer is ignored (e.g. pad stick vs kb+mouse WASD).
 pub(crate) use er_telemetry_core::counters::SUPPLIED_MOVEMENT_INPUT_FRAMES;
-/// Cumulative count of frames with real havok displacement >= threshold while supplying input
-/// (`DID_MOVE` = did the character actually move). Unlike MOVE_PROBE_MOVED_FRAMES it does not reset on a
-/// non-moving frame, so `DID_MOVE > 0` means "moved at least once under our input". Reset per load epoch.
-pub(crate) use er_telemetry_core::counters::DID_MOVE_FRAMES;
-/// The load epoch (fresh_deser_count) the current probe is bound to, so it resets per load.
-pub(crate) use er_telemetry_core::counters::MOVE_PROBE_EPOCH;
 /// Injected forward stick deflection, the per-frame horizontal displacement (world units) that
 /// counts as moving (a frozen char repeats its position exactly), and the consecutive frames that
 /// prove movement.
@@ -329,11 +332,11 @@ pub(crate) static B80_LOAD_SAVE_DATA_INITIATOR_ORIG: AtomicUsize =
 pub(crate) static B80_FULL_LOAD_INITIATOR_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static B80_POLL_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static B80_DESERIALIZE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::GET_ASYNC_KEY_STATE_ORIG;
-pub(crate) use er_telemetry_core::counters::GET_KEY_STATE_ORIG;
-pub(crate) use er_telemetry_core::counters::DIRECT_INPUT8_CREATE_ORIG;
 pub(crate) use er_telemetry_core::counters::DIRECT_INPUT_CREATE_DEVICE_ORIG;
 pub(crate) use er_telemetry_core::counters::DIRECT_INPUT_GET_DEVICE_STATE_ORIG;
+pub(crate) use er_telemetry_core::counters::DIRECT_INPUT8_CREATE_ORIG;
+pub(crate) use er_telemetry_core::counters::GET_ASYNC_KEY_STATE_ORIG;
+pub(crate) use er_telemetry_core::counters::GET_KEY_STATE_ORIG;
 pub(crate) use er_telemetry_core::counters::TITLE_HANDOFF_COMPLETE;
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_title_flow::TITLE_OWNER_PTR;

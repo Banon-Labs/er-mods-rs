@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Per-load-window portrait verdicts: the product entry point into
 // `er_loading_portrait_core::portrait_load_windows`, installing the loading-cover seam first.
 

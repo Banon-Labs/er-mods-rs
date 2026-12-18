@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // === Stats-panel per-slot neutral-background textures ===========================================
 // The stats-panel mode blanks the character render (`stats_panel_enabled`) and gives each
 // ProfileSelect face box a neutral background: one in-memory TPF per slot registered via
@@ -13,16 +16,16 @@ pub(crate) const STATS_PANEL_ERR_BLOB_EMPTY: usize = 3;
 pub(crate) const STATS_PANEL_ERR_PANIC: usize = 4;
 pub(crate) const STATS_PANEL_ERR_RESCAP_NULL: usize = 5;
 pub(crate) const STATS_PANEL_ERR_BASE_UNRESOLVED: usize = 6;
-/// Bitmask (bit N = slot N) of slots whose neutral-bg texture is registered in the repos.
-pub(crate) use er_telemetry_core::counters::STATS_PANEL_TEX_REGISTERED_MASK;
+/// Bitmask (bit N = slot N) of slots whose native bind target we have redirected at least once.
+pub(crate) use er_telemetry_core::counters::STATS_PANEL_BIND_REDIRECT_MASK;
+/// Count of bind-observer target rewrites that pointed a dummy-face bind at our key.
+pub(crate) use er_telemetry_core::counters::STATS_PANEL_BIND_REDIRECTS;
 /// Count of native `CreateTpfResCap` register attempts across all slots.
 pub(crate) use er_telemetry_core::counters::STATS_PANEL_TEX_REGISTER_ATTEMPTS;
 /// Count of failed/abandoned register attempts (precondition miss or caught panic).
 pub(crate) use er_telemetry_core::counters::STATS_PANEL_TEX_REGISTER_FAILURES;
-/// Count of bind-observer target rewrites that pointed a dummy-face bind at our key.
-pub(crate) use er_telemetry_core::counters::STATS_PANEL_BIND_REDIRECTS;
-/// Bitmask (bit N = slot N) of slots whose native bind target we have redirected at least once.
-pub(crate) use er_telemetry_core::counters::STATS_PANEL_BIND_REDIRECT_MASK;
+/// Bitmask (bit N = slot N) of slots whose neutral-bg texture is registered in the repos.
+pub(crate) use er_telemetry_core::counters::STATS_PANEL_TEX_REGISTERED_MASK;
 /// Last error code (see `STATS_PANEL_ERR_*`).
 pub(crate) static STATS_PANEL_LAST_ERROR: AtomicUsize = AtomicUsize::new(STATS_PANEL_ERR_NONE);
 
@@ -109,8 +112,8 @@ pub(crate) static TITLE_TEXT_GFX_VALUES: [AtomicUsize; 8] = [
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS),
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS),
 ];
-pub(crate) use er_telemetry_core::counters::TITLE_TEXT_GFX_VALUE_COUNT;
 pub(crate) use er_telemetry_core::counters::TITLE_PRESS_START_GFX_FORCE_FALSE_CALLS;
+pub(crate) use er_telemetry_core::counters::TITLE_TEXT_GFX_VALUE_COUNT;
 pub(crate) static TITLE_PRESS_START_GFX_FORCE_FALSE_LAST_VALUE: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static TITLE_PRESS_START_GFX_FORCE_FALSE_LAST_REQUESTED: AtomicUsize =
@@ -146,4 +149,3 @@ pub(crate) static TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_CLAIMED: AtomicUsize = 
 pub(crate) use er_telemetry_core::counters::TITLE_PROFILE_FACE_BIND_HITS;
 pub(crate) use er_telemetry_core::counters::TITLE_PROFILE_FACE_LAST_PROXY;
 pub(crate) use er_telemetry_core::counters::TITLE_PROFILE_FACE_LAST_VALUE;
-

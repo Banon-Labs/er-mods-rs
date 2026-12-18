@@ -1,3 +1,9 @@
+#[allow(unused_imports)]
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
 // Loading-cover oracles: the stats panel, the portrait camera lever, the display/keepalive path,
 // swapchain-find attribution, the native-Windows overlay, and the boot-progress view semaphores --
 // the cover window, its release, its absolute backstop, and the loading-screen portrait defect
@@ -20,7 +26,7 @@ fn boot_view_present_cover_failed(
         && present_full_clears == 0
 }
 
-fn write_loading_cover_oracles(body: &mut String) {
+pub(super) fn write_loading_cover_oracles(body: &mut String) {
     // Stats-panel neutral background: render blanked, per-slot neutral bg registered into the
     // repos, each visible face bind redirected to our key.
     push_json_bool(body, "oracle_stats_panel_enabled", stats_panel_enabled());

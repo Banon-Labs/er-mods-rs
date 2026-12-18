@@ -39,8 +39,15 @@ const SEAMLESS_COOP_MARKER: &str = "ersc.dll";
 const RUNTIME_MODE_SEAMLESS: &str = "seamless";
 const RUNTIME_MODE_VANILLA_OR_UNKNOWN: &str = "vanilla_or_unknown";
 
-include!("telemetry/runtime_oracles.rs");
-include!("telemetry/save_policy_logs.rs");
-include!("telemetry/portrait_load_windows.rs");
-include!("telemetry/native_ls_exposure.rs");
-include!("telemetry/cover_after_release.rs");
+mod cover_after_release;
+mod native_ls_exposure;
+mod portrait_load_windows;
+mod runtime_oracles;
+mod save_policy_logs;
+
+// The modules above keep this namespace flat: callers name their items as `telemetry::NAME`.
+#[allow(unused_imports)]
+pub(crate) use self::{
+    cover_after_release::*, native_ls_exposure::*, portrait_load_windows::*, runtime_oracles::*,
+    save_policy_logs::*,
+};

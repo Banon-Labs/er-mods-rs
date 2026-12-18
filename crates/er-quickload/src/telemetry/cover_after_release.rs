@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Post-release cover watch: product entry points into
 // `er_loading_portrait_core::cover_after_release`, each installing the loading-cover seam first
 // (through which it reaches `append_autoload_debug`, `push_json_usize`, `process_log_elapsed_ms`,

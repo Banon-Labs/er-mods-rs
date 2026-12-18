@@ -1,7 +1,10 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Render-state oracles: the CSNowLoadingHelper load-done latch, the fake-loading-screen dialog,
 // and the render-manager / CSGraphics / Scaleform singleton slot pointers behind them.
 
-fn write_render_state_oracles(body: &mut String, base: usize) {
+pub(super) fn write_render_state_oracles(body: &mut String, base: usize) {
     const NULL_PTR: usize = 0;
     const READ_FAIL_SENTINEL: i32 = -1;
     let format_optional_ptr = format_optional_oracle_ptr;

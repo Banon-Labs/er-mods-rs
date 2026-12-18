@@ -1,21 +1,6 @@
-use std::{
-    ffi::c_void,
-    fs,
-    path::PathBuf,
-    sync::OnceLock,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-
-use crate::mh::{MH_Initialize, MH_STATUS};
-use er_crash_logging_core::latest_record::{identity, says_fatal_this_run};
-use fromsoftware_shared::Program;
-use pelite::pe64::Pe;
-use windows::Win32::System::Threading::GetCurrentProcessId;
-
+// The imports this module shares with `module_resolution.rs` are in `crashlog.rs`.
 #[allow(unused_imports)]
-use crate::*;
-#[allow(unused_imports)]
-use crate::{ffi::*, hooks::*, telemetry::*};
+use super::*;
 
 pub(crate) const NO_PROCESS_HANDLE: usize = 0;
 
@@ -64,13 +49,10 @@ unsafe extern "system" {
 /// filter is remembered so the chain is preserved.
 pub(crate) fn install_fatal_exception_filter() {
     remember_crash_record_at_start();
-    let previous = unsafe { SetUnhandledExceptionFilter(fatal_exception_filter as *const () as usize) };
-    let _ = PREVIOUS_UNHANDLED_FILTER.compare_exchange(
-        0,
-        previous,
-        Ordering::SeqCst,
-        Ordering::SeqCst,
-    );
+    let previous =
+        unsafe { SetUnhandledExceptionFilter(fatal_exception_filter as *const () as usize) };
+    let _ =
+        PREVIOUS_UNHANDLED_FILTER.compare_exchange(0, previous, Ordering::SeqCst, Ordering::SeqCst);
 }
 
 /// Classify an exit code as zero or not; a non-zero code is not a fault (see `RUN_OUTCOME_FILE_NAME`).
@@ -169,7 +151,9 @@ fn write_run_outcome(api: &str, code: u32) {
 
 /// Top-level filter: reached only when nothing claimed the exception. Stamps the outcome and chains
 /// on, so Seamless Co-op's crashpad, the game's filter and WER still run.
-pub(crate) unsafe extern "system" fn fatal_exception_filter(info: *mut ExceptionPointersMin) -> i32 {
+pub(crate) unsafe extern "system" fn fatal_exception_filter(
+    info: *mut ExceptionPointersMin,
+) -> i32 {
     FATAL_OUTCOME_STAMPED.store(1, Ordering::SeqCst);
     let (code, address) = if info.is_null() {
         (0, 0)
@@ -310,8 +294,8 @@ pub(crate) unsafe extern "system" fn assert_wrapper_hook(
 /// Upper bound on a plausible game `.text` RVA, for filtering a raw stack scan to game return
 /// addresses. 1.16.2 code range `0x140001000..0x1429a2c00` (anti-antidebug log); 2.7.2.0 `.text`
 /// ends at rva 0x29a7400.
-const AV_GAME_TEXT_RVA_MAX: usize = 0x2a0_0000;
-const AV_GAME_TEXT_RVA_MIN: usize = 0x1000;
+pub(super) const AV_GAME_TEXT_RVA_MAX: usize = 0x2a0_0000;
+pub(super) const AV_GAME_TEXT_RVA_MIN: usize = 0x1000;
 /// Number of 8-byte stack slots scanned upward from RSP at an access violation.
 const AV_STACK_SCAN_SLOTS: usize = 256;
 /// Max game-side return addresses recorded from the stack scan.
@@ -344,24 +328,26 @@ fn av_stack_game_returns(rsp: usize, base: usize) -> String {
         if let Some(val) = unsafe { safe_read_usize(addr) } {
             if base != NULL_MODULE_BASE
                 && let Some(rva) = val.checked_sub(base)
-                    && (AV_GAME_TEXT_RVA_MIN..AV_GAME_TEXT_RVA_MAX).contains(&rva)
-                        && game_found < AV_STACK_MAX_RETURNS
-                    {
-                        if game_found != 0 {
-                            game.push(',');
-                        }
-                        game.push_str(&format!("0x{rva:x}"));
-                        game_found += 1;
-                    }
+                && (AV_GAME_TEXT_RVA_MIN..AV_GAME_TEXT_RVA_MAX).contains(&rva)
+                && game_found < AV_STACK_MAX_RETURNS
+            {
+                if game_found != 0 {
+                    game.push(',');
+                }
+                game.push_str(&format!("0x{rva:x}"));
+                game_found += 1;
+            }
             if self_base != NULL_MODULE_BASE
                 && let Some(rva) = val.checked_sub(self_base)
-                    && rva < self_size && self_found < AV_STACK_MAX_RETURNS {
-                        if self_found != 0 {
-                            selfret.push(',');
-                        }
-                        selfret.push_str(&format!("0x{rva:x}"));
-                        self_found += 1;
-                    }
+                && rva < self_size
+                && self_found < AV_STACK_MAX_RETURNS
+            {
+                if self_found != 0 {
+                    selfret.push(',');
+                }
+                selfret.push_str(&format!("0x{rva:x}"));
+                self_found += 1;
+            }
         }
         slot += 1;
     }
@@ -399,17 +385,18 @@ fn av_module_backtrace(rsp: usize, modules: &[(usize, usize, String)]) -> String
     while slot < AV_STACK_SCAN_SLOTS && emitted < AV_MODULE_BT_MAX_FRAMES {
         let addr = rsp + slot * std::mem::size_of::<usize>();
         if let Some(val) = unsafe { safe_read_usize(addr) }
-            && let Some((name, offset)) = module_for_addr(val, modules) {
-                let frame = format!("{name}+0x{offset:x}");
-                if frame != last {
-                    if emitted != 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&frame);
-                    emitted += 1;
-                    last = frame;
+            && let Some((name, offset)) = module_for_addr(val, modules)
+        {
+            let frame = format!("{name}+0x{offset:x}");
+            if frame != last {
+                if emitted != 0 {
+                    out.push(',');
                 }
+                out.push_str(&frame);
+                emitted += 1;
+                last = frame;
             }
+        }
         slot += 1;
     }
     out.push(']');
@@ -454,18 +441,20 @@ pub(crate) fn record_self_dll_base(base: usize) {
 }
 
 /// `{game+0x..}` / `{self+0x..}` tag for a code address, or empty when it is in neither module.
-fn annotate_addr(addr: usize, game_base: usize) -> String {
+pub(super) fn annotate_addr(addr: usize, game_base: usize) -> String {
     if game_base != NULL_MODULE_BASE
         && let Some(rva) = addr.checked_sub(game_base)
-            && (AV_GAME_TEXT_RVA_MIN..AV_GAME_TEXT_RVA_MAX).contains(&rva) {
-                return format!("{{game+0x{rva:x}}}");
-            }
+        && (AV_GAME_TEXT_RVA_MIN..AV_GAME_TEXT_RVA_MAX).contains(&rva)
+    {
+        return format!("{{game+0x{rva:x}}}");
+    }
     let self_base = SELF_DLL_BASE.load(Ordering::SeqCst);
     if self_base != NULL_MODULE_BASE
         && let Some(rva) = addr.checked_sub(self_base)
-            && rva < SELF_DLL_SIZE.load(Ordering::SeqCst) {
-                return format!("{{self+0x{rva:x}}}");
-            }
+        && rva < SELF_DLL_SIZE.load(Ordering::SeqCst)
+    {
+        return format!("{{self+0x{rva:x}}}");
+    }
     String::new()
 }
 
@@ -701,9 +690,15 @@ pub(crate) unsafe extern "system" fn crash_vectored_handler(
                     | EXCEPTION_ILLEGAL_INSTRUCTION_CODE
             );
             let (budget_used, budget) = if fatal {
-                (&FATAL_EXCEPTION_LOG_LINES_WRITTEN, MAX_FATAL_EXCEPTION_LOG_LINES)
+                (
+                    &FATAL_EXCEPTION_LOG_LINES_WRITTEN,
+                    MAX_FATAL_EXCEPTION_LOG_LINES,
+                )
             } else {
-                (&OTHER_EXCEPTION_LOG_LINES_WRITTEN, MAX_OTHER_EXCEPTION_LOG_LINES)
+                (
+                    &OTHER_EXCEPTION_LOG_LINES_WRITTEN,
+                    MAX_OTHER_EXCEPTION_LOG_LINES,
+                )
             };
             if code != EXCEPTION_ACCESS_VIOLATION_CODE
                 && (code & EXCEPTION_SEVERITY_MASK) == EXCEPTION_SEVERITY_ERROR
@@ -949,7 +944,8 @@ pub(crate) unsafe fn install_sw_breakpoints_once(module_base: usize) {
         let Ok(raw) = usize::from_str_radix(trimmed, RVA_HEX_RADIX) else {
             continue;
         };
-        let (rva, source_kind) = normalize_sw_breakpoint_rva(raw, module_base, preferred_image_base);
+        let (rva, source_kind) =
+            normalize_sw_breakpoint_rva(raw, module_base, preferred_image_base);
         if rva >= SW_BP_RVA_LIMIT {
             append_crash_log(format_args!(
                 "sw-bp: skipped out-of-range entry raw=0x{raw:x} normalized_rva=0x{rva:x}"
@@ -986,7 +982,7 @@ pub(crate) fn anti_antidebug_enabled() -> bool {
 }
 
 /// Parse a "7A ?? 75" hex/wildcard pattern into per-byte Option<u8> (None = wildcard).
-fn parse_byte_pattern(spec: &str) -> Vec<Option<u8>> {
+pub(super) fn parse_byte_pattern(spec: &str) -> Vec<Option<u8>> {
     spec.split_whitespace()
         .map(|token| {
             if token == PATTERN_WILDCARD {
@@ -997,4 +993,3 @@ fn parse_byte_pattern(spec: &str) -> Vec<Option<u8>> {
         })
         .collect()
 }
-

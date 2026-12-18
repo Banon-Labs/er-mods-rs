@@ -1,39 +1,39 @@
 #[allow(unused_imports)]
-use crate::{config::*, constants::*, crashlog::*, ffi::*, hooks::*, telemetry::*};
+use crate::*;
 
 #[derive(Default)]
 pub(crate) struct SafeInputRuntime {
     // The `autoload`-gated fields belong to the confirm driver in `hooks.rs`; telemetry reports
     // `confirm_count` and `pulses_sent` in every build.
     #[cfg(feature = "autoload")]
-    loaded: bool,
-    confirm_count: u32,
-    pulses_sent: u32,
+    pub(crate) loaded: bool,
+    pub(crate) confirm_count: u32,
+    pub(crate) pulses_sent: u32,
     #[cfg(feature = "autoload")]
-    interval_ticks: u64,
+    pub(crate) interval_ticks: u64,
     #[cfg(feature = "autoload")]
-    initial_delay_ticks: u64,
+    pub(crate) initial_delay_ticks: u64,
     #[cfg(feature = "autoload")]
-    last_pulse_tick: u64,
-    hooks_requested: bool,
-    last_status: Option<String>,
+    pub(crate) last_pulse_tick: u64,
+    pub(crate) hooks_requested: bool,
+    pub(crate) last_status: Option<String>,
 }
 
 pub(crate) struct EffectsState {
-    current_animation_id: Option<i32>,
+    pub(crate) current_animation_id: Option<i32>,
     /// Latched when the expected appear animation is observed either as current or as a queue write
     /// between task ticks; runtime proof needs the semantic event, not a one-frame sampling race.
-    expected_animation_seen: bool,
+    pub(crate) expected_animation_seen: bool,
     #[allow(dead_code)] // written by the appear-animation latch; not read yet
-    applied_for_current_appear: bool,
+    pub(crate) applied_for_current_appear: bool,
     /// TimeAct queue write index at the previous tick; used to detect appear
     /// animations that were enqueued (and possibly finished) between ticks.
-    last_write_idx: Option<u32>,
-    last_telemetry_write: Option<Instant>,
-    last_driver_command: Option<String>,
-    autoload: SaveLoader,
-    game_task_ticks: u64,
-    safe_input: SafeInputRuntime,
+    pub(crate) last_write_idx: Option<u32>,
+    pub(crate) last_telemetry_write: Option<Instant>,
+    pub(crate) last_driver_command: Option<String>,
+    pub(crate) autoload: SaveLoader,
+    pub(crate) game_task_ticks: u64,
+    pub(crate) safe_input: SafeInputRuntime,
 }
 
 impl Default for EffectsState {

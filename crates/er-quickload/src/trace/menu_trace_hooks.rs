@@ -1045,7 +1045,7 @@ pub(crate) unsafe extern "system" fn blockres_phase2_hook(
 /// queue as the game's new-insert path does (1.16.2 0x142651c42 in 0x142651bb0); the cap keeps its
 /// name-map identity, so the read re-attaches +0x90. Every derived pointer is validated first; returns
 /// true iff the enqueue was issued. See CSFILE_* / FILECAP_QUEUEFLAGS_89_OFFSET in
-/// constants/return_title.rs.
+/// crates/er-title-flow/src/constants_return_title.rs.
 unsafe fn blockres_reissue_filecap(cap: usize) -> bool {
     if cap <= 0x10000 {
         return false;

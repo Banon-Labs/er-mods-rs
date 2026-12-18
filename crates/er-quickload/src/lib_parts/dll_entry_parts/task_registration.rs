@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use crate::*;
+
 pub(crate) use er_telemetry_core::counters::AUTOLOAD_HANDOFF_PARENT_STATE_FIX_COUNT;
 
 fn poll_cached_mms18_ending_request_advancer() {
@@ -21,11 +24,16 @@ fn poll_cached_mms18_ending_request_advancer() {
     let Ok(base) = game_module_base() else {
         return;
     };
-    let Some(md) = unsafe { safe_read_usize(er_game_base::mem::game_data_addr(base, CS_MENU_MAN_GLOBAL_RVA, "CS_MENU_MAN_GLOBAL_RVA")) }
-        .filter(|m| *m > 0x10000)
-        .and_then(|m| unsafe { safe_read_usize(m + CS_MENU_MAN_MENU_DATA_OFFSET) })
-        .filter(|d| *d > 0x10000)
-    else {
+    let Some(md) = unsafe {
+        safe_read_usize(er_game_base::mem::game_data_addr(
+            base,
+            CS_MENU_MAN_GLOBAL_RVA,
+            "CS_MENU_MAN_GLOBAL_RVA",
+        ))
+    }
+    .filter(|m| *m > 0x10000)
+    .and_then(|m| unsafe { safe_read_usize(m + CS_MENU_MAN_MENU_DATA_OFFSET) })
+    .filter(|d| *d > 0x10000) else {
         return;
     };
     let md_5d = unsafe { safe_read_u8(md + CS_MENU_DATA_RETURN_TITLE_REQUEST_5D_OFFSET) }

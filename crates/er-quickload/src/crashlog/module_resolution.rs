@@ -1,9 +1,8 @@
+#[allow(unused_imports)]
+use super::*;
 
 // Re-exported from `er_game_base::stack` for the `crate::crashlog::` call sites.
 pub(crate) use er_game_base::stack::{callstack_contains_game_rva, trace_first_game_caller_rva};
-
-// The loader walk behind `modbt=[...]` and its address lookup, shared with er-crash-logging-core.
-use er_game_base::mem::{loaded_modules, module_for_addr};
 
 /// Port of ProDebug's patchDbgChecks: scan the game's `.text` (from `game_module_base`, not
 /// `GetModuleHandle(NULL)`) for the timed anti-debug patterns in ANTI_ANTIDEBUG_CHECKS and patch
