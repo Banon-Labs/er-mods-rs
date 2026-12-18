@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // ============================================================================================
 // Stage 2: the in-context menu drive that completes a character load. After PHASE_MENU_BUILD
 // finds the Load-Game leaf d180 (MENU_LOAD_GAME_ITEM), it invokes its +0xa8 functor
@@ -12,10 +15,8 @@ pub(crate) use er_title_flow::ProfileLoadMenuRva;
 
 pub(crate) use er_title_flow::PROFILE_LOAD_DIALOG_VTABLE_RVA;
 
-
-
-pub(crate) use er_title_flow::DIALOG_SLOT_CURSOR_B0C_OFFSET;
 pub(crate) use er_title_flow::DIALOG_SLOT_BOUND_B08_OFFSET;
+pub(crate) use er_title_flow::DIALOG_SLOT_CURSOR_B0C_OFFSET;
 
 /// MenuWindowJob (d180) layout: +0xa8 action std::function, +0x10 dialog ctx-out (functor
 /// fires only when ==0), +0x130 built-dialog result slot.

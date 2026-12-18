@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // === Software (INT3) breakpoint engine ===========================================
 // A scriptable code-breakpoint system driven entirely in-process (no Cheat Engine /
 // GUI needed): patch 0xCC at a target VA, catch EXCEPTION_BREAKPOINT in the VEH,
@@ -62,4 +65,3 @@ pub(crate) use er_telemetry_core::counters::SW_BP_INSTALLED;
 /// to distinguish "VEH gets #BP but addr mismatch" from "VEH never sees #BP" under wine.
 pub(crate) static SW_BP_UNMATCHED_LOGGED: AtomicUsize = AtomicUsize::new(SW_BP_HITS_INIT);
 pub(crate) const SW_BP_MAX_UNMATCHED_LOGS: usize = 8;
-

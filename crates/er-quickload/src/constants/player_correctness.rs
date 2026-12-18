@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // ---- CS::PlayerGameData correctness oracle (read at in-world) ----
 /// `GameDataMan::play_time` (u32, in-game play time in milliseconds, maxed at 999:59:59.999).
 /// World-live LIVENESS signal for the render gate: the game advances this clock only while the
@@ -128,4 +131,3 @@ pub(crate) static OWN_STEPPER_ORIG_IDX10: AtomicUsize = AtomicUsize::new(HOOK_OR
 pub(crate) use er_title_flow::OWN_STEPPER_BASE;
 pub(crate) static OWN_STEPPER_PATCHED: AtomicUsize = AtomicUsize::new(OWN_STEPPER_PATCHED_NO);
 pub(crate) static OWN_STEPPER_CALLS: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
-

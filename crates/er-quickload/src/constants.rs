@@ -125,25 +125,47 @@ pub(crate) const INHERIT_HANDLE_FALSE: i32 = 0;
 /// taking the EffectsState lock before the player check.
 pub(crate) use er_telemetry_core::counters::C30_WATCH_FRAME_COUNTER;
 
-// These globs put the extracted crates' constants into this flat namespace.
+// These globs put the extracted crates' constants into this flat namespace. Among them:
+// - the in-memory TPF texture constants, `er_loading_portrait_core::tpf_textures`;
+// - the menu input probe constants, `er_loading_portrait_core::menu_input_probe`;
+// - the own-load pump table, crates/er-title-flow/src/constants_own_load_pump.rs;
+// - the autoload table, crates/er-title-flow/src/constants_autoload_state.rs;
+// - the return-title / session liveness table, crates/er-title-flow/src/constants_return_title.rs.
 pub(crate) use er_loading_portrait_core::*;
 pub(crate) use er_profile_summary_core::*;
 
 pub(crate) use er_title_flow::*;
 
-include!("constants/software_breakpoints.rs");
-include!("constants/anti_debug.rs");
-include!("constants/tpf_textures.rs");
-include!("constants/stats_panel_background.rs");
-include!("constants/stats_panel_text.rs");
-include!("constants/gaitem_restore.rs");
-include!("constants/own_load_pump.rs");
-include!("constants/stage2_menu_drive.rs");
-include!("constants/player_correctness.rs");
-include!("constants/autoload_state.rs");
-include!("constants/profile_render.rs");
-include!("constants/return_title.rs");
-include!("constants/switch_liveness.rs");
-include!("constants/loading_cover.rs");
-include!("constants/render_handoff.rs");
-include!("constants/system_quit.rs");
+// Several of these modules re-export an `er_title_flow` name with `pub(crate) use` beside the
+// constants it belongs with. The glob above already brings that name into this namespace, so the
+// compiler counts the module's copy as unused; the re-exports stay where they are read.
+#[allow(unused_imports)]
+mod anti_debug;
+#[allow(unused_imports)]
+mod gaitem_restore;
+#[allow(unused_imports)]
+mod player_correctness;
+#[allow(unused_imports)]
+mod profile_render;
+#[allow(unused_imports)]
+mod render_handoff;
+#[allow(unused_imports)]
+mod software_breakpoints;
+#[allow(unused_imports)]
+mod stage2_menu_drive;
+#[allow(unused_imports)]
+mod stats_panel_background;
+#[allow(unused_imports)]
+mod stats_panel_text;
+#[allow(unused_imports)]
+mod switch_liveness;
+#[allow(unused_imports)]
+mod system_quit;
+
+// The modules above keep this namespace flat: callers name their items as `constants::NAME`.
+#[allow(unused_imports)]
+pub(crate) use self::{
+    anti_debug::*, gaitem_restore::*, player_correctness::*, profile_render::*, render_handoff::*,
+    software_breakpoints::*, stage2_menu_drive::*, stats_panel_background::*, stats_panel_text::*,
+    switch_liveness::*, system_quit::*,
+};

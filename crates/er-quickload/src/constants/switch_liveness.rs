@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // ============================================================================================
 // In-process menu input driver (verified RE). The main menu (built by SetState(2)=BeginLogo)
 // reads input from the keystate bitmap inputmgr+0x90+eventId (edge-triggered &1): Confirm=0x3d,

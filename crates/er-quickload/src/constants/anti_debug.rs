@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // === Anti-anti-debug (ported from Dasaav-dsv/ProDebug) ===========================================
 // Arxan's timed anti-debug checks detect a debugger/VEH and swallow debug exceptions. These are
 // ProDebug's patterns, scanned over game_module_base()'s .text (ProDebug itself scans
@@ -97,13 +100,13 @@ pub(crate) struct TitleOwnerLoadJobLayout {
     pub(crate) pending: i32,
 }
 
-pub(crate) use er_title_flow::TITLE_OWNER_STATE_OFFSET;
 pub(crate) use er_title_flow::TITLE_OWNER_STATE_COMMITTED_OFFSET;
+pub(crate) use er_title_flow::TITLE_OWNER_STATE_OFFSET;
 pub(crate) use er_title_flow::TraceSampleLimit;
 
+pub(crate) use er_title_flow::MenuTraceRva;
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_title_flow::TITLE_OWNER_SCAN_COUNTDOWN_READY;
-pub(crate) use er_title_flow::MenuTraceRva;
 
 pub(crate) const TRACE_MENU_CONTINUE_WRAPPER_RVA: u32 = MenuTraceRva::ContinueWrapper as u32;
 pub(crate) const TRACE_MENU_NEW_OR_LOAD_WRAPPER_RVA: u32 = MenuTraceRva::NewOrLoadWrapper as u32;
@@ -200,10 +203,8 @@ pub(crate) const DIRECT_INPUT_KEY_DOWN_MASK: u8 = 0x80;
 pub(crate) use er_title_flow::MENU_TRACE_UNSEEN_SEQ;
 #[cfg(feature = "autoload")]
 pub(crate) const POST_MAP_CONTINUATION_STATE_QWORD: usize = 2;
-pub(crate) use er_title_flow::TITLE_OWNER_SCAN_START_ADDRESS;
 pub(crate) use er_title_flow::TITLE_NATIVE_JOB_NOT_CALLED;
-
-
+pub(crate) use er_title_flow::TITLE_OWNER_SCAN_START_ADDRESS;
 
 // ── Title-animation speedup (pab_dismiss -> menu_open) ───────────────────────────────────────
 // The STEP_MenuJobWait tick (2.7.2.0 0x140b0efd0) forwards the FD4 frame-delta f32 at
@@ -252,8 +253,8 @@ pub(crate) static TITLE_NATIVE_MENU_VISUAL_NATIVE_WINDOW: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static TITLE_PAB_INFORMATION_VISUAL_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::TITLE_PAB_INFORMATION_VISUAL_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_PAB_INFORMATION_VISUAL_BUILDS;
+pub(crate) use er_telemetry_core::counters::TITLE_PAB_INFORMATION_VISUAL_INSTALLED;
 pub(crate) static TITLE_PAB_INFORMATION_VISUAL_LAST_JOB: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static TITLE_PAB_INFORMATION_VISUAL_LAST_WINDOW: AtomicUsize =
@@ -309,12 +310,12 @@ pub(crate) const CS_MENU_MAN_GLOBAL_RVA: usize = er_game_base::rva::CS_MENU_MAN_
 pub(crate) const OPTIONSETTING_TAB_SELECT_VISIBILITY_RVA: usize = 0x93cdb0;
 // The composite offsets are used only by the rows' OptionSetting pane hide/restore; the
 // visible-flags mask by the title-visual suppression, which ships either way.
+pub(crate) use er_title_flow::TITLE_NATIVE_MENU_VISUAL_VISIBLE_FLAGS_MASK;
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_title_flow::{
     OPTIONSETTING_COMPOSITE_CURRENT_PANE_OFFSET, OPTIONSETTING_COMPOSITE_OFFSET,
     OPTIONSETTING_COMPOSITE_PANE_CACHE_COUNT,
 };
-pub(crate) use er_title_flow::TITLE_NATIVE_MENU_VISUAL_VISIBLE_FLAGS_MASK;
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_RENDER_SUPPRESS_NOT_INSTALLED: usize = 0;
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_RENDER_SUPPRESS_INSTALLED_YES: usize = 1;
 pub(crate) static TITLE_NATIVE_MENU_VISUAL_RENDER_SUPPRESS_ORIG: AtomicUsize =
@@ -336,17 +337,18 @@ pub(crate) static TITLE_NATIVE_MENU_VISUAL_RENDER_LAST_CALLER_RVA: AtomicUsize =
 /// `SYSTEX_Menu_Profile00..09` (via CSMenuProfModelRend / active-screen render targets). The wrapper
 /// below is the native `05_010_ProfileSelect` MenuWindowJob builder (its neighbour that builds
 /// L"05_000_Title" is a different function). `05_001_Title_Logo` has no dummy-profile symbol.
-pub(crate) const TITLE_CUSTOM_COVER_PROFILE_SELECT_WRAPPER_RVA: usize = PROFILE_SELECT_WRAPPER_RVA as usize;
+pub(crate) const TITLE_CUSTOM_COVER_PROFILE_SELECT_WRAPPER_RVA: usize =
+    PROFILE_SELECT_WRAPPER_RVA as usize;
 pub(crate) const TITLE_CUSTOM_COVER_PROFILE_SELECT_NAME: &str = "05_010_ProfileSelect";
 /// Native full-screen black Scaleform/MenuWindowJob surface. 2.7.2.0 0x140794e50 builds
 /// `01_900_Black` with the same MenuWindow/SceneProxy host ABI as the title wrappers.
 pub(crate) const TITLE_CUSTOM_COVER_BLACK_WRAPPER_RVA: usize = 0x794e50;
 pub(crate) const TITLE_CUSTOM_COVER_BLACK_NAME: &str = "01_900_Black";
 pub(crate) const TITLE_CUSTOM_COVER_DUMMY_PROFILE_SYMBOL: &str = "MENU_DummyProfileFace_01";
-pub(crate) use er_title_flow::TITLE_CUSTOM_COVER_SYSTEX_TARGET;
-pub(crate) use er_title_flow::TITLE_CUSTOM_COVER_PROFILE_RENDERER_CLASS;
-pub(crate) use er_telemetry_core::counters::TITLE_CUSTOM_COVER_PROFILE_SOURCE_SAMPLE_CALLS;
 pub(crate) use er_telemetry_core::counters::TITLE_CUSTOM_COVER_PROFILE_SELECT_BUILDS;
+pub(crate) use er_telemetry_core::counters::TITLE_CUSTOM_COVER_PROFILE_SOURCE_SAMPLE_CALLS;
+pub(crate) use er_title_flow::TITLE_CUSTOM_COVER_PROFILE_RENDERER_CLASS;
+pub(crate) use er_title_flow::TITLE_CUSTOM_COVER_SYSTEX_TARGET;
 pub(crate) static TITLE_CUSTOM_COVER_PROFILE_SELECT_LAST_RET: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static TITLE_CUSTOM_COVER_PROFILE_SELECT_LAST_JOB: AtomicUsize =
@@ -375,10 +377,10 @@ pub(crate) const MENU_WINDOW_JOB_RUN_RVA: usize = 0x7ae4f0;
 pub(crate) use er_title_flow::TITLE_OWNER_MENU_WINDOW_COUNT_128_OFFSET;
 #[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
 pub(crate) static TITLE_CUSTOM_COVER_RUN_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::TITLE_CUSTOM_COVER_RUN_RECURSION;
 /// PAB detour -> system_quit_menu_window_run_post call count: >0 means PAB drives run_post on
 /// MenuWindowJob::Run passes, so the hide and slot-activation-gate latches are written.
 pub(crate) use er_telemetry_core::counters::PAB_RUN_POST_CALLS;
+pub(crate) use er_telemetry_core::counters::TITLE_CUSTOM_COVER_RUN_RECURSION;
 #[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
 pub(crate) static TITLE_CUSTOM_COVER_RUN_LAST_NATIVE_JOB: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -395,12 +397,12 @@ pub(crate) static TITLE_CUSTOM_COVER_RUN_LAST_RET: AtomicUsize =
 pub(crate) const TITLE_CUSTOM_COVER_GX_TEXTURE_RESOURCE_OFFSET: usize = 0x10;
 
 // The mechanism lives in `er-scaleform-hooks`; only its telemetry readers are here.
-pub(crate) use er_telemetry_core::counters::SCALEFORM_DESC_ADVANCE_INSTALLED;
-pub(crate) use er_telemetry_core::counters::SCALEFORM_DESC_PROVIDER_NULL_HITS;
 /// Read-only latch of the native CSFakeLoadingScreen singleton visible during the black/progress
 /// loading UI. Sampled from telemetry writes; no hooks or native calls.
 pub(crate) use er_telemetry_core::counters::FAKE_LOADING_SCREEN_SAMPLE_COUNT;
 pub(crate) use er_telemetry_core::counters::FAKE_LOADING_SCREEN_VISIBLE_SAMPLES;
+pub(crate) use er_telemetry_core::counters::SCALEFORM_DESC_ADVANCE_INSTALLED;
+pub(crate) use er_telemetry_core::counters::SCALEFORM_DESC_PROVIDER_NULL_HITS;
 pub(crate) static FAKE_LOADING_SCREEN_LAST_PTR: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static FAKE_LOADING_SCREEN_LAST_VISIBLE: AtomicUsize =
@@ -409,8 +411,8 @@ pub(crate) static FAKE_LOADING_SCREEN_LAST_FIELD_C: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static FAKE_LOADING_SCREEN_LAST_FIELD_10: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
-pub(crate) use er_telemetry_core::counters::RENDER_LOADING_LAYER_SAMPLE_COUNT;
 pub(crate) use er_telemetry_core::counters::RENDER_LOADING_LAYER_NONNULL_SAMPLES;
+pub(crate) use er_telemetry_core::counters::RENDER_LOADING_LAYER_SAMPLE_COUNT;
 pub(crate) static RENDER_LOADING_LAYER_LAST_RENDMAN: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static RENDER_LOADING_LAYER_LAST_CSGRAPHICS: AtomicUsize =
@@ -488,8 +490,6 @@ pub(crate) const TPF_FILE_CAP_ALLOC_SIZE: usize = 0x98;
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub(crate) const TPF_FILE_CAP_ALLOC_ALIGN: usize = 8;
 
-
-
 /// Passive observer for native Scaleform image-symbol -> system texture bindings.
 /// 2.7.2.0 `FUN_1407464c0`. It receives an owning resource/list field
 /// in rcx and a pair of DLString<char> values in rdx. Do not call it from product code; observe native
@@ -497,8 +497,8 @@ pub(crate) const TPF_FILE_CAP_ALLOC_ALIGN: usize = 8;
 pub(crate) const TITLE_SCALEFORM_BIND_OBSERVER_RVA: usize = 0x7464c0;
 pub(crate) static TITLE_SCALEFORM_BIND_OBSERVER_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_BIND_OBSERVER_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_BIND_OBSERVER_HITS;
+pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_BIND_OBSERVER_INSTALLED;
 pub(crate) use er_telemetry_core::counters::TITLE_SCALEFORM_BIND_OBSERVER_SYSTEX_HITS;
 pub(crate) static TITLE_SCALEFORM_BIND_OBSERVER_LAST_OWNER: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);

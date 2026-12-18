@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // ================================================================================================
 // Render-handoff freeze -- reverse-engineered addresses & struct offsets (2.7.2.0)
 // ================================================================================================
@@ -30,7 +33,8 @@ pub(crate) const STEP_MOVEMAP_LOADLIST_INIT_RVA: usize =
 pub(crate) const CREATE_LOADLISTLIST_FILECAP_RVA: usize = 0x1f2b20;
 /// `CS::WorldInfoOwner::ProcessMsbLoadLists(owner, fileCap, dlc02=0)` -- creates the block-res lists.
 #[allow(dead_code)]
-pub(crate) const PROCESS_MSB_LOADLISTS_RVA: usize = er_title_flow::WORLDINFO_PROCESS_MSB_LOADLISTS_RVA as usize;
+pub(crate) const PROCESS_MSB_LOADLISTS_RVA: usize =
+    er_title_flow::WORLDINFO_PROCESS_MSB_LOADLISTS_RVA as usize;
 /// `MoveMapStep::STEP_WorldResWait` (mms child step 3). Stalls until the FieldArea residency gate flips.
 #[allow(dead_code)]
 pub(crate) const STEP_WORLDRESWAIT_RVA: usize = 0xafb4d0;
@@ -56,7 +60,8 @@ pub(crate) const IS_NON_DEBUG_AREA_RVA: usize = 0x721510;
 /// `InGameStep::STEP_MoveMap_Update` -- advances `requestCode` (InGameStep+0xd8) 1->2 when the
 /// MoveMapStep child signals finished (`MOVEMAP_CHILD_FINISHED_POLL_RVA`).
 #[allow(dead_code)]
-pub(crate) const STEP_MOVEMAP_UPDATE_RE_RVA: usize = er_title_flow::INGAMESTEP_STEP_MOVEMAP_UPDATE_RVA;
+pub(crate) const STEP_MOVEMAP_UPDATE_RE_RVA: usize =
+    er_title_flow::INGAMESTEP_STEP_MOVEMAP_UPDATE_RVA;
 /// `MoveMapStep::STEP_Finish` -- the mms child finish step. Reaches terminal (`requestedState=-1`) only
 /// after: (1) 2-tick warmup `field_0xb0 >= 2`; (2) testNetStep child finish+reset; (3) CSRemo-idle gate.
 #[allow(dead_code)]
@@ -165,8 +170,7 @@ pub(crate) const TESTNETSTEP_REQUESTED_STATE_4C_OFFSET: usize = 0x4c;
 pub(crate) const TESTNETSTEP_FINISH_REQUESTED_B4_OFFSET: usize = 0xb4;
 /// `FUN_140eb8a20` EzChildStep reset (2.7.2.0; nulls stepper + clears finish latch +0x10).
 #[allow(dead_code)]
-pub(crate) const EZ_CHILDSTEP_RESET_PINNED_RVA: usize =
-    er_game_base::rva::EZ_CHILDSTEP_RESET_RVA;
+pub(crate) const EZ_CHILDSTEP_RESET_PINNED_RVA: usize = er_game_base::rva::EZ_CHILDSTEP_RESET_RVA;
 /// `GLOBAL_CSRemo` singleton: `[base + 0x3d75ae8]` -> CSRemoImp* (2.7.2.0). (Region-consistent with
 /// the NowLoading/FakeLoading globals; flagged estimate but in-range.)
 #[allow(dead_code)]

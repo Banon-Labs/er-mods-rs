@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // ---- CSGaitemImp pristine-restore before a switch reload ----
 // `GLOBAL_CSGaitem` (2.7.2.0 data rva 0x3d70920) is a process-lifetime FD4 singleton, built once
 // at boot by the repository-init FUN_140cd6d40 (1.16.2) behind `if (GLOBAL_CSGaitem==0)`. A normal
@@ -20,13 +23,13 @@ pub(crate) const CSGAITEM_ENTRY_STRIDE: usize = 0x8;
 pub(crate) const CSGAITEM_FREE_QUEUE_HEAD_OFFSET: usize = 0x19008;
 pub(crate) const CSGAITEM_FREE_QUEUE_END_OFFSET: usize = 0x1900c;
 pub(crate) const CSGAITEM_TABLE_CAPACITY: usize = 0x1400;
-/// Count of gaitem ins objects released by the pristine-restore sweep (>0 once per switch reload).
-pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_GAITEM_RESET_RELEASED_COUNT;
 /// Count of pristine-restore invocations (should be 1 per switch).
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_GAITEM_RESET_INVOCATIONS;
 /// Free-queue slack (0x13ff - free_count) at the last reset, before/after the sweep; healthy is
 /// before>0 and after==0.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_GAITEM_RESET_LAST_SLACK_BEFORE;
+/// Count of gaitem ins objects released by the pristine-restore sweep (>0 once per switch reload).
+pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_GAITEM_RESET_RELEASED_COUNT;
 pub(crate) static SYSTEM_QUIT_GAITEM_RESET_LAST_SLACK_AFTER: AtomicUsize =
     AtomicUsize::new(usize::MAX);
 /// The save-data subsystem gate the c30-writer 0x67d070 checks before it writes
@@ -224,4 +227,3 @@ pub(crate) const MENUJOB_INNER_SEQ_70_OFFSET: usize = 0x70;
 /// `CS::FixOrderJobSequence::currentJobIndex` (`+0x10`) on the IfElseJob/inner seq -- advances as the
 /// job sequence steps. Dumped before/after install.
 pub(crate) const MENUJOB_CURRENT_JOB_INDEX_10_OFFSET: usize = 0x10;
-
