@@ -156,7 +156,21 @@ mod product_core_own_stepper;
 #[cfg(windows)]
 pub(crate) use product_core_own_stepper::*;
 
+// The crate root's view of these modules, which every `use crate::*` in the crate sees.
 #[cfg(windows)]
-include!("lib_parts/dll_entry.rs");
+#[allow(unused_imports)]
+use crate::{config::*, constants::*, crashlog::*, ffi::*, hooks::*, telemetry::*};
+
+// An inline module rather than `src/lib_parts.rs`: the files under `lib_parts/` are the DLL entry
+// and its helpers, which the crate-extraction ledger does not count.
 #[cfg(windows)]
-include!("lib_parts/runtime_helpers.rs");
+mod lib_parts {
+    pub(crate) mod dll_entry_parts;
+    pub(crate) mod runtime_helpers;
+
+    #[allow(unused_imports)]
+    pub(crate) use self::{dll_entry_parts::*, runtime_helpers::*};
+}
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub(crate) use lib_parts::*;

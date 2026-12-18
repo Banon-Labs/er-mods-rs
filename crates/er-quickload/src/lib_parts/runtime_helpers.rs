@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::*;
 
 pub(crate) fn process_autoload_request(state: &mut EffectsState) {
     if state.autoload.completed() || state.autoload.slot().is_none() {
@@ -18,9 +20,7 @@ pub(crate) fn process_autoload_request(state: &mut EffectsState) {
             != TITLE_HANDOFF_INCOMPLETE,
         // Bypass arming signal: engine filled enough to build the LoadGame job at the title (GameDataMan
         // -> mss -> plausible TitleFlowContext), without waiting for the press-any-button handoff.
-        loadgame_build_ctx_ready: unsafe {
-            crate::loadgame_build_ctx_ready(game_module_base)
-        },
+        loadgame_build_ctx_ready: unsafe { crate::loadgame_build_ctx_ready(game_module_base) },
     };
     let _ = unsafe {
         state.autoload.process(game_man, context, |message| {
@@ -38,12 +38,12 @@ pub(crate) fn state_or_return(
 }
 
 pub(crate) struct AnimationObservation {
-    current_animation_id: Option<i32>,
+    pub(crate) current_animation_id: Option<i32>,
     /// True when the appear animation was written into the TimeAct queue
     /// since the previous tick. This catches plays that are too short to be
     /// observed as the "current" slot between two task ticks.
-    appear_newly_queued: bool,
-    write_idx: u32,
+    pub(crate) appear_newly_queued: bool,
+    pub(crate) write_idx: u32,
 }
 
 /// Reads the player's TimeAct animation state.
