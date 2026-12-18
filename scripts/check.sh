@@ -1664,6 +1664,7 @@ python3 "$repo_root/scripts/cupcake_correction_first.py" --selftest
 # Also scores the shared classifier on the corpus .cupcake/tests/corpus/correction_prompts.jsonl.
 python3 "$repo_root/scripts/test-correction-first-signal.py"
 python3 "$repo_root/scripts/cupcake_filed_not_started.py" --selftest
+python3 "$repo_root/scripts/cupcake_done_with_pending_plan.py" --selftest
 python3 "$repo_root/scripts/cupcake_negated_opener.py" --selftest
 python3 "$repo_root/scripts/cupcake_ready_ask_link.py" --selftest
 # The restated-user-rule classifier, on fixed sentences (its bare run is the same selftest).

@@ -260,6 +260,20 @@ This is enforced, not advisory: the Stop hook halts a turn whose closing message
 list without matching the second. When it fires, do not rewrite the sentence to slip past it --
 take the next action instead, then report what happened.
 
+"The finished thing is delivered" means the whole plan, not the last step of it (user, after a
+closer said the last merge "finishes the job" while the session's compaction summary still listed
+"Later: waves 10 and 11": "does that mean we have completed all cleanup phases?", then "So what
+are we doing here then?"). A closing message that calls the work finished names any numbered plan
+unit (wave, phase, milestone, batch, step, stage) the session still holds as pending, as still to
+do or with what blocks it. Pending means listed in the latest compaction summary's Pending Tasks,
+or named by earlier prose as next, left or later and not reported done since. The Stop guard
+`.cupcake/policies/claude/no_done_with_pending_plan.rego` (ER-EFFECTS-NO-DONE-WITH-PENDING-PLAN)
+over `.cupcake/signals/last_assistant_done_with_pending_plan.sh`
+(`scripts/cupcake_done_with_pending_plan.py --selftest`; `--replay [N] [glob]` judges past
+closers) halts such a closer and names the units and where they came from. Tested by
+`.cupcake/tests/no_done_with_pending_plan_test.rego` and the `done_pending_plan*.jsonl` fixtures
+in `scripts/test-cupcake-stop-guards.py`.
+
 Asking for an in-game action or event means the receiver is already armed (user directive
 2026-10-02: "you set no monitors, so you needed nothing from me"). Before a closing "I need you
 to", "please <verb>", "let me know when" or "once you <verb>", the session must hold a live

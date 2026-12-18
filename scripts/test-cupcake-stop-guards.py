@@ -275,6 +275,33 @@ CASES = [
         None,
         "'The read-back (b849hq3rz) is still loading' reports a job and parks no fix, and must NOT halt",
     ),
+    # A closer that calls the work finished while the session's plan still lists units pending.
+    # The first is the incident closer verbatim, under a summary whose Pending Tasks read "Later:
+    # waves 10 and 11."; the user then asked "does that mean we have completed all cleanup phases?".
+    Case(
+        "done_pending_plan.jsonl",
+        "still has pending units: wave 10, wave 11",
+        "'#797 is merged, which finishes the job' while the compaction summary still lists 'Later: "
+        "waves 10 and 11.'",
+    ),
+    Case(
+        "done_pending_plan_named.jsonl",
+        None,
+        "the same merge, with 'Waves 10 and 11 of the cleanup plan are still to do' and the blocker "
+        "on them, must NOT halt",
+    ),
+    Case(
+        "done_pending_plan_prose.jsonl",
+        "still has pending units: phase 4",
+        "earlier prose said 'phase 4 comes after it'; 'Phase 3 is merged, and that completes the "
+        "migration' leaves phase 4 out",
+    ),
+    Case(
+        "done_pending_plan_all_done.jsonl",
+        None,
+        "every unit earlier prose named pending was later reported merged, so 'that completes the "
+        "migration' must NOT halt",
+    ),
     Case(
         "negated_opener.jsonl",
         "something that did not happen",
