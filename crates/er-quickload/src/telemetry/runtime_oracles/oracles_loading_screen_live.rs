@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Live loading-screen oracles: the gauge reported as its live state rather than its stale
 // during-load latch, the five observer install states, the knowledge-tip and Scaleform-descriptor
 // guards, and the native-profile capture field.
@@ -5,7 +8,7 @@
 // Last in the emission order: `play_time_live` and `title_custom_cover_profile_source_ready` are
 // passed in from the earlier blocks that published them.
 
-fn write_loading_screen_live_oracles(
+pub(super) fn write_loading_screen_live_oracles(
     body: &mut String,
     play_time_live: bool,
     title_custom_cover_profile_source_ready: bool,
@@ -97,7 +100,8 @@ fn write_loading_screen_live_oracles(
     push_json_usize(
         body,
         "oracle_boot_view_release_held_for_second_screen",
-        er_telemetry_core::counters::BOOT_VIEW_RELEASE_HELD_FOR_SECOND_SCREEN.load(Ordering::SeqCst),
+        er_telemetry_core::counters::BOOT_VIEW_RELEASE_HELD_FOR_SECOND_SCREEN
+            .load(Ordering::SeqCst),
     );
     push_json_usize(
         body,

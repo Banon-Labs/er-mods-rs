@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 /// Oracle reads for the proof bundle: the live in-world facts the harness asserts on. Re-fetches
 /// the local player (the lib.rs player borrow has ended). For a zero-input run, `simulated_button_presses_total` must be 0;
 /// `oracle_grounded` + a valid `oracle_block_id` + finite non-origin `oracle_havok_pos`
@@ -33,10 +36,8 @@ fn write_testnet_step_state_oracle(body: &mut String, stepper: usize, request_co
     let current = rdi(TESTNETSTEP_CURRENT_STATE_48_OFFSET);
     let requested = rdi(TESTNETSTEP_REQUESTED_STATE_4C_OFFSET);
     let finish_requested = if live {
-        unsafe {
-            crate::safe_read_u8(stepper + TESTNETSTEP_FINISH_REQUESTED_B4_OFFSET)
-        }
-        .map_or(-1, i64::from)
+        unsafe { crate::safe_read_u8(stepper + TESTNETSTEP_FINISH_REQUESTED_B4_OFFSET) }
+            .map_or(-1, i64::from)
     } else {
         -1
     };
@@ -113,19 +114,21 @@ fn write_stepfinish_gate_oracle(body: &mut String) {
             rdi(m + MOVEMAPSTEP_FINISH_WARMUP_B0_OFFSET),
             rd(m + MOVEMAPSTEP_TESTNETSTEP_STEPPER_110_OFFSET).unwrap_or(0),
             rdi(m + MOVEMAPSTEP_STATE_48_RE_OFFSET),
-            unsafe {
-                crate::safe_read_u8(m + MOVEMAPSTEP_FINALIZE_SUBSTATE_12A_OFFSET)
-            }
-            .map_or(-1, i64::from),
+            unsafe { crate::safe_read_u8(m + MOVEMAPSTEP_FINALIZE_SUBSTATE_12A_OFFSET) }
+                .map_or(-1, i64::from),
         ),
         None => (-1, usize::MAX, -1, -1),
     };
     write_testnet_step_state_oracle(body, testnet_stepper, request_code, mms_state);
     // CSRemo-idle gate inputs (read-only, no vtable call): remoMan present + pending qword.
     let (csremo, remoman, remo_pending) = if let Ok(base) = crate::game_module_base() {
-        let csremo = rd(er_game_base::mem::game_data_addr(base, GLOBAL_CSREMO_RVA, "GLOBAL_CSREMO_RVA"))
-            .filter(|v| *v != null)
-            .unwrap_or(0);
+        let csremo = rd(er_game_base::mem::game_data_addr(
+            base,
+            GLOBAL_CSREMO_RVA,
+            "GLOBAL_CSREMO_RVA",
+        ))
+        .filter(|v| *v != null)
+        .unwrap_or(0);
         let remoman = if csremo != 0 {
             rd(csremo + CSREMO_REMOMAN_08_OFFSET)
                 .filter(|v| *v != null)
@@ -182,7 +185,11 @@ fn write_stepfinish_gate_oracle(body: &mut String) {
     let global_move_map_tasks_disabled = crate::game_module_base()
         .ok()
         .and_then(|base| unsafe {
-            crate::safe_read_u8(er_game_base::mem::game_data_addr(base, MOVEMAPSTEP_GLOBAL_DISABLE_RVA, "MOVEMAPSTEP_GLOBAL_DISABLE_RVA"))
+            crate::safe_read_u8(er_game_base::mem::game_data_addr(
+                base,
+                MOVEMAPSTEP_GLOBAL_DISABLE_RVA,
+                "MOVEMAPSTEP_GLOBAL_DISABLE_RVA",
+            ))
         })
         .map_or(-1, i64::from);
     body.push_str(&format!(
@@ -212,38 +219,45 @@ fn write_stepfinish_gate_oracle(body: &mut String) {
     // block (not registered vs registered-but-not-streaming), with the own_load scan offsets.
     // Passive, capped at 64.
     let field_area = mms.and_then(|m| rd(m + 0xf0)).filter(|&v| v > 0x1_0000);
-    let l2_req_coord = field_area.and_then(|fa| rd(fa + 0x2c)).map(|v| v as u32).unwrap_or(0);
+    let l2_req_coord = field_area
+        .and_then(|fa| rd(fa + 0x2c))
+        .map(|v| v as u32)
+        .unwrap_or(0);
     let l2_target_area = ((l2_req_coord >> 24) & 0xff) as usize;
-    let l2_resmgr = field_area.and_then(|fa| rd(fa + 0x10)).filter(|&v| v > 0x1_0000);
+    let l2_resmgr = field_area
+        .and_then(|fa| rd(fa + 0x10))
+        .filter(|&v| v > 0x1_0000);
     let l2_block_count = l2_resmgr
         .and_then(|rm| rd(rm + 0xb3140))
         .map(|v| (v as u32) as i64)
         .unwrap_or(-1);
     let mut l2_target_present: i64 = -1;
     if let Some(rm) = l2_resmgr
-        && l2_block_count > 0 {
-            l2_target_present = 0;
-            let arr = rm + 0xb3030;
-            let cap = l2_block_count.min(64);
-            let mut i: i64 = 0;
-            while i < cap {
-                if let Some(block) = rd(arr + (i as usize) * 8).filter(|&v| v > 0x1_0000)
-                    && let Some(inner) = rd(block + 0x8).filter(|&v| v > 0x1_0000)
-                        && let Some(a) = rd(inner + 0xc)
-                            && ((a as u32) & 0xff) as usize == l2_target_area {
-                                l2_target_present = 1;
-                                break;
-                            }
-                i += 1;
+        && l2_block_count > 0
+    {
+        l2_target_present = 0;
+        let arr = rm + 0xb3030;
+        let cap = l2_block_count.min(64);
+        let mut i: i64 = 0;
+        while i < cap {
+            if let Some(block) = rd(arr + (i as usize) * 8).filter(|&v| v > 0x1_0000)
+                && let Some(inner) = rd(block + 0x8).filter(|&v| v > 0x1_0000)
+                && let Some(a) = rd(inner + 0xc)
+                && ((a as u32) & 0xff) as usize == l2_target_area
+            {
+                l2_target_present = 1;
+                break;
             }
+            i += 1;
         }
+    }
     body.push_str(&format!(
         "  \"oracle_l2_req_coord\": \"0x{l2_req_coord:x}\",\n  \"oracle_l2_block_count\": {l2_block_count},\n  \"oracle_l2_target_block_present\": {l2_target_present},\n"
     ));
 }
 const MOVEMAPSTEP_CHILD_EZSTEP_108_OFFSET: usize = 0x108;
 
-fn format_optional_oracle_ptr(value: usize) -> String {
+pub(super) fn format_optional_oracle_ptr(value: usize) -> String {
     if value == TITLE_OWNER_SCAN_START_ADDRESS {
         "null".to_owned()
     } else {
@@ -412,15 +426,13 @@ fn write_player_presence_oracle(body: &mut String) {
         let bp = player.block_position;
         let chr_model_ins_ptr = player.chr_ins.chr_model_ins.as_ptr() as usize;
         let chr_ctrl_ptr = player.chr_ins.chr_ctrl.as_ptr() as usize;
-        let chr_ctrl_lua_event_flags = unsafe {
-            crate::safe_read_u8(chr_ctrl_ptr + CHRCTRL_LUA_EVENT_FLAGS_E8_OFFSET)
-        }
-        .unwrap_or(0);
-        let chr_ctrl_disable_move = unsafe {
-            crate::safe_read_u8(chr_ctrl_ptr + CHRCTRL_DISABLE_MOVE_E9_OFFSET)
-        }
-        .map(|value| value != 0)
-        .unwrap_or(true);
+        let chr_ctrl_lua_event_flags =
+            unsafe { crate::safe_read_u8(chr_ctrl_ptr + CHRCTRL_LUA_EVENT_FLAGS_E8_OFFSET) }
+                .unwrap_or(0);
+        let chr_ctrl_disable_move =
+            unsafe { crate::safe_read_u8(chr_ctrl_ptr + CHRCTRL_DISABLE_MOVE_E9_OFFSET) }
+                .map(|value| value != 0)
+                .unwrap_or(true);
         // 1.16.2 `ChrCtrl` movement update (`FUN_1403cbff0`) accepts native movement only when
         // logic-enable bit 5 and MoveMap control-enable bit 6 are both set and disableMove is false
         // (tells an ignored pad packet from a native-control handoff failure).

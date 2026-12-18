@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Title-screen visual oracles: message-box / EULA-policy / server-status state, the native title
 // visual and logo suppression, the title menu resource + Scaleform acquisition counters, press
 // start binding, the profile summary, and the custom title cover jobs.
@@ -5,7 +8,7 @@
 // Its ~200 locals feed two large `format!` emissions, so it stays one function.
 
 /// Returns `title_custom_cover_profile_source_ready` for the native-profile capture field.
-fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
+pub(super) fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
     const NULL_PTR: usize = 0;
     let msgbox_total_builds = MSGBOX_BUILDER_LOG.load(Ordering::SeqCst);
     let msgbox_dialog = MSGBOX_LAST_DIALOG.load(Ordering::SeqCst);
@@ -20,11 +23,9 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
             MSGBOX_DIALOG_VTABLE_RVA,
             "MSGBOX_DIALOG_VTABLE_RVA",
         ) {
-        unsafe {
-            crate::safe_read_usize(msgbox_dialog + MSGBOX_CLOSING_LATCH_3B0_OFFSET)
-        }
-        .map(|value| value & MSGBOX_LATCH_BYTE_MASK)
-        .unwrap_or(MSGBOX_CLOSING_YES)
+        unsafe { crate::safe_read_usize(msgbox_dialog + MSGBOX_CLOSING_LATCH_3B0_OFFSET) }
+            .map(|value| value & MSGBOX_LATCH_BYTE_MASK)
+            .unwrap_or(MSGBOX_CLOSING_YES)
     } else {
         MSGBOX_CLOSING_YES
     };
@@ -264,10 +265,8 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
     let title_logo_profile_summary = {
         let game_data_man = crate::game_data_man_ptr_or_null();
         if game_data_man != NULL_PTR {
-            unsafe {
-                crate::safe_read_usize(game_data_man + SLOT_MANAGER_CONTAINER_OFFSET)
-            }
-            .unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS)
+            unsafe { crate::safe_read_usize(game_data_man + SLOT_MANAGER_CONTAINER_OFFSET) }
+                .unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS)
         } else {
             TITLE_OWNER_SCAN_START_ADDRESS
         }

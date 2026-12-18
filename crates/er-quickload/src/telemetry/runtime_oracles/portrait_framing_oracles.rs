@@ -1,7 +1,10 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Portrait framing oracles: the frozen crop envelope and the applied orbit camera, which together
 // decide the portrait's apparent size, so two characters' framing can be compared.
 
-fn write_portrait_framing_oracles(body: &mut String) {
+pub(super) fn write_portrait_framing_oracles(body: &mut String) {
     // Crop envelope (portrait_overlay.rs): the head's alpha bounding box, unioned over the first
     // PORTRAIT_CROP_SEED_N frames and then frozen, then rescaled to 80% of screen height (apparent
     // head size is `dst_h / crop_h`). minx/miny start at `usize::MAX` and maxx/maxy at 0, so a run

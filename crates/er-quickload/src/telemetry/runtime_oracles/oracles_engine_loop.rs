@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Engine-loop oracles: frame pacing, the GameMan save-manager lanes, and the switch/step/flip/
 // present/composite timing semaphores.
 //
@@ -5,7 +8,7 @@
 // cannot be resolved.
 
 /// Emitted even without a resolved game module -- it reads only our own frame-time counters.
-fn write_frame_pacing_oracles(body: &mut String) {
+pub(super) fn write_frame_pacing_oracles(body: &mut String) {
     // Current EMA fps and the per-epoch worst-frame fps, written each game-task frame.
     {
         use std::sync::atomic::Ordering;
@@ -26,7 +29,7 @@ fn write_frame_pacing_oracles(body: &mut String) {
     }
 }
 
-fn write_engine_loop_oracles(body: &mut String, base: usize) {
+pub(super) fn write_engine_loop_oracles(body: &mut String, base: usize) {
     const GAME_MAN_SAVE_STATE_B80_OFFSET: usize = core::mem::offset_of!(GameMan, save_state);
     const GAME_MAN_SAVED_MAP_C30_OFFSET: usize =
         core::mem::offset_of!(GameMan, stay_in_multiplay_area_saved_rotation)
@@ -44,8 +47,7 @@ fn write_engine_loop_oracles(body: &mut String, base: usize) {
     // here.
     let gm = crate::game_man_ptr_or_null();
     let read_i32 = |addr: usize| -> i32 {
-        unsafe { crate::safe_read_usize(addr) }
-            .map_or(READ_FAIL_SENTINEL, |v| v as u32 as i32)
+        unsafe { crate::safe_read_usize(addr) }.map_or(READ_FAIL_SENTINEL, |v| v as u32 as i32)
     };
     let (b80, c30) = if gm == NULL_PTR {
         (READ_FAIL_SENTINEL, READ_FAIL_SENTINEL)
@@ -139,9 +141,7 @@ fn write_engine_loop_oracles(body: &mut String, base: usize) {
             ))
         }
         .filter(|p| *p >= 0x10000)
-        .and_then(|p| unsafe {
-            crate::safe_read_usize(p + CS_SYSTEM_STEP_CURRENT_STATE_OFFSET)
-        })
+        .and_then(|p| unsafe { crate::safe_read_usize(p + CS_SYSTEM_STEP_CURRENT_STATE_OFFSET) })
         .map(|v| v as u32 as i32);
         let (sv, sl) = match state {
             Some(v) if (0..=20).contains(&v) => (v, SYSTEM_STEP_LABELS[v as usize]),

@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 /// The shared `EffectsState`, published so a thread that is not the game task can flush telemetry
 /// (for example just before `ExitProcess`, which the game task never sees).
 ///
@@ -388,13 +391,12 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
     // `OnDisconnectGameServer`, `OnFailedGetBlockNum`, `OnLanCutError`, `OnNpServerSignOut`,
     // `OnSuspendResumeLanDisconnect`). A 1 means the session dropped; our code is not on that path.
     // A pure read, so it cannot perturb the run it measures.
-    let regist_return_title_flag_494 = if csmenuman != TITLE_OWNER_SCAN_START_ADDRESS
-        && csmenuman != 0
-    {
-        unsafe { safe_read_u8(csmenuman + CSMENUMAN_REGIST_RETURN_TITLE_FLAG_494_OFFSET) }
-    } else {
-        None
-    };
+    let regist_return_title_flag_494 =
+        if csmenuman != TITLE_OWNER_SCAN_START_ADDRESS && csmenuman != 0 {
+            unsafe { safe_read_u8(csmenuman + CSMENUMAN_REGIST_RETURN_TITLE_FLAG_494_OFFSET) }
+        } else {
+            None
+        };
     body.push_str(&format!(
         "  \"oracle_regist_return_title_disconnect_flag\": {},\n",
         format_optional_u8(regist_return_title_flag_494)

@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Portrait-pipeline oracles: cross-slot swap tripwires, the nude-armor detector, Scaleform handler
 // lifecycle, the Game-Options pane, the GX command queue, the ownership ledger, readback stall and
 // tear measurement, the teardown fence, buffer provenance, render-resource release, idle-anim
@@ -5,7 +8,7 @@
 //
 // Self-contained: no local crosses either boundary.
 
-fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
+pub(super) fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
     const NULL_PTR: usize = 0;
     let format_optional_ptr = format_optional_oracle_ptr;
     write_portrait_bridge_hold_oracles(body);
@@ -108,7 +111,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
     push_json_usize(
         body,
         "oracle_profile_summary_reapplied_after_return_title",
-        er_telemetry_core::counters::PROFILE_SUMMARY_REAPPLIED_AFTER_RETURN_TITLE.load(Ordering::SeqCst),
+        er_telemetry_core::counters::PROFILE_SUMMARY_REAPPLIED_AFTER_RETURN_TITLE
+            .load(Ordering::SeqCst),
     );
     push_json_usize(
         body,
@@ -648,12 +652,9 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         let (out_span_bytes, out_count, out_capacity) = if gxdc == NULL_PTR {
             (RENDER_READ_FAIL, RENDER_READ_FAIL, RENDER_READ_FAIL)
         } else {
-            let begin =
-                unsafe { crate::safe_read_usize(gxdc + GXDC_OUTPUT_VEC_BEGIN_OFFSET) };
-            let end =
-                unsafe { crate::safe_read_usize(gxdc + GXDC_OUTPUT_VEC_END_OFFSET) };
-            let cap =
-                unsafe { crate::safe_read_usize(gxdc + GXDC_OUTPUT_VEC_CAP_OFFSET) };
+            let begin = unsafe { crate::safe_read_usize(gxdc + GXDC_OUTPUT_VEC_BEGIN_OFFSET) };
+            let end = unsafe { crate::safe_read_usize(gxdc + GXDC_OUTPUT_VEC_END_OFFSET) };
+            let cap = unsafe { crate::safe_read_usize(gxdc + GXDC_OUTPUT_VEC_CAP_OFFSET) };
             match (begin, end, cap) {
                 (Some(b), Some(e), Some(c)) if e >= b && c >= b => {
                     let span = e - b;

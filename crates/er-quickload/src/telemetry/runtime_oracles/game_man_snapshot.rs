@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 /// Last-seen GameMan snapshot (for change-detection). Packed: save_slot, req_slot, save_state, and a
 /// flags byte (save_requested|new_game_plus_requested|warp_requested), plus saved-map c30.
 static GM_SNAP_LAST_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -64,10 +67,16 @@ pub(crate) fn snapshot_game_man_on_change() {
     };
     let base = crate::game_module_base().unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS);
     let menu_job = if base != TITLE_OWNER_SCAN_START_ADDRESS {
-        unsafe { safe_read_usize(er_game_base::mem::game_data_addr(base, CS_MENU_MAN_GLOBAL_RVA, "CS_MENU_MAN_GLOBAL_RVA")) }
-            .filter(|mm| *mm != TITLE_OWNER_SCAN_START_ADDRESS)
-            .and_then(|mm| unsafe { safe_read_usize(mm + CS_MENU_MAN_IN_GAME_MENU_JOB_798_OFFSET) })
-            .unwrap_or(usize::MAX)
+        unsafe {
+            safe_read_usize(er_game_base::mem::game_data_addr(
+                base,
+                CS_MENU_MAN_GLOBAL_RVA,
+                "CS_MENU_MAN_GLOBAL_RVA",
+            ))
+        }
+        .filter(|mm| *mm != TITLE_OWNER_SCAN_START_ADDRESS)
+        .and_then(|mm| unsafe { safe_read_usize(mm + CS_MENU_MAN_IN_GAME_MENU_JOB_798_OFFSET) })
+        .unwrap_or(usize::MAX)
     } else {
         usize::MAX
     };
@@ -83,7 +92,8 @@ pub(crate) fn snapshot_game_man_on_change() {
         && previous_c30 != 0
         && previous_c30 != GAME_MAN_C30_UNSET;
     if was_real_world && c30 == FULLREAD_C30_M10_DEFAULT {
-        let n = er_telemetry_core::counters::WORLD_LOST_TO_TITLE_COUNT.fetch_add(1, Ordering::SeqCst)
+        let n = er_telemetry_core::counters::WORLD_LOST_TO_TITLE_COUNT
+            .fetch_add(1, Ordering::SeqCst)
             + 1;
         append_autoload_debug(format_args!(
             "WORLD LOST #{n}: c30 0x{previous_c30:x} -> 0x{c30:x} (the m10/title default) -- a LOADED world reverted to the title map. This is the black screen as a semaphore: STEP_GameStepWait's teardown arm does SetMapId(0xff,0xff,0xff,0xff) when InGameStep+0xd8 drains to 0 with GameMan+0xb7c/+0xb7d clear. committed={committed} ig_d8={ig_d8} b73={b73} bc4={bc4}"
@@ -135,12 +145,18 @@ pub(crate) fn write_game_man_telemetry(body: &mut String) {
     } else {
         0
     };
-    let title_flow_context =
-        if base != 0 && dialog != 0 && dialog_vt == er_game_base::mem::game_data_addr(base, TITLE_TOP_DIALOG_VTABLE_RVA, "TITLE_TOP_DIALOG_VTABLE_RVA") {
-            unsafe { safe_read_usize(dialog + DIALOG_OWNER_CTX_A38_OFFSET) }.unwrap_or(0)
-        } else {
-            0
-        };
+    let title_flow_context = if base != 0
+        && dialog != 0
+        && dialog_vt
+            == er_game_base::mem::game_data_addr(
+                base,
+                TITLE_TOP_DIALOG_VTABLE_RVA,
+                "TITLE_TOP_DIALOG_VTABLE_RVA",
+            ) {
+        unsafe { safe_read_usize(dialog + DIALOG_OWNER_CTX_A38_OFFSET) }.unwrap_or(0)
+    } else {
+        0
+    };
     let tfc_version = if title_flow_context > OWNER_CTX_MIN_PLAUSIBLE_PTR
         && title_flow_context < OWNER_CTX_MAX_PLAUSIBLE_PTR
     {
@@ -149,7 +165,14 @@ pub(crate) fn write_game_man_telemetry(body: &mut String) {
         None
     };
     let regulation_manager = if base != 0 {
-        unsafe { safe_read_usize(er_game_base::mem::game_data_addr(base, GLOBAL_CS_REGULATION_MANAGER_RVA, "GLOBAL_CS_REGULATION_MANAGER_RVA")) }.unwrap_or(0)
+        unsafe {
+            safe_read_usize(er_game_base::mem::game_data_addr(
+                base,
+                GLOBAL_CS_REGULATION_MANAGER_RVA,
+                "GLOBAL_CS_REGULATION_MANAGER_RVA",
+            ))
+        }
+        .unwrap_or(0)
     } else {
         0
     };
@@ -195,4 +218,3 @@ pub(crate) fn write_game_man_telemetry(body: &mut String) {
         telemetry.save_requested
     ));
 }
-

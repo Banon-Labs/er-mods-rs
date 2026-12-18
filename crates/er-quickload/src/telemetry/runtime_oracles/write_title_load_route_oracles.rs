@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Title-time load-route oracles: did a save get deserialized at the boot title, and why.
 
 /// Emit the title-time deserialize + picked-summary oracle fields.
@@ -27,7 +30,7 @@
 ///     above the cap means the correction lost and the screen is showing record identity.
 ///
 /// `oracle_title_time_deser_last_slot` is -1 when no title-time deserialize ever ran.
-fn write_title_load_route_oracles(body: &mut String) {
+pub(super) fn write_title_load_route_oracles(body: &mut String) {
     use er_telemetry_core::counters as ttctr;
     use std::sync::atomic::Ordering as TtOrd;
     let last_slot = ttctr::TITLE_TIME_DESER_LAST_SLOT.load(TtOrd::SeqCst);

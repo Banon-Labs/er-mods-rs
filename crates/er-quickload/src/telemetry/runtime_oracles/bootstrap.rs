@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 /// Sticky-latch for [`seamless_coop_loaded`]: 0 = not-yet-seen, 1 = ERSC observed resident.
 /// Once latched it never clears -- ERSC is not unloaded mid-session.
 static SEAMLESS_COOP_LATCHED: AtomicUsize = AtomicUsize::new(0);
@@ -56,7 +59,7 @@ pub(crate) fn write_bootstrap_event(stage: &str, detail: &str) {
     let _ = fs::write(state_path, payload);
 }
 
-fn title_logo_gfx_alpha_for_frame(frame: i32) -> i32 {
+pub(super) fn title_logo_gfx_alpha_for_frame(frame: i32) -> i32 {
     match frame {
         TITLE_LOGO_GFX_UNKNOWN_FRAME => TITLE_LOGO_GFX_UNKNOWN_ALPHA,
         // `05_001_title_logo.gfx` root depth 3: placed at frame 1 with no color transform, FadeIn
@@ -75,15 +78,15 @@ pub(crate) fn push_json_usize(body: &mut String, name: &str, value: usize) {
     body.push_str(&format!("  \"{name}\": {value},\n"));
 }
 
-fn push_json_bool(body: &mut String, name: &str, value: bool) {
+pub(super) fn push_json_bool(body: &mut String, name: &str, value: bool) {
     body.push_str(&format!("  \"{name}\": {value},\n"));
 }
 
-fn push_json_str(body: &mut String, name: &str, value: &str) {
+pub(super) fn push_json_str(body: &mut String, name: &str, value: &str) {
     body.push_str(&format!("  \"{name}\": \"{value}\",\n"));
 }
 
-fn title_menu_window_id_flags(base: usize, window: usize) -> (usize, usize, bool) {
+pub(super) fn title_menu_window_id_flags(base: usize, window: usize) -> (usize, usize, bool) {
     const NULL_PTR: usize = 0;
     if window == NULL_PTR || window == TITLE_OWNER_SCAN_START_ADDRESS {
         return (
@@ -97,8 +100,14 @@ fn title_menu_window_id_flags(base: usize, window: usize) -> (usize, usize, bool
     if menu_id >= 0x47 {
         return (menu_id, TITLE_OWNER_SCAN_START_ADDRESS, false);
     }
-    let cs_menu_man = unsafe { crate::safe_read_usize(er_game_base::mem::game_data_addr(base, CS_MENU_MAN_GLOBAL_RVA, "CS_MENU_MAN_GLOBAL_RVA")) }
-        .unwrap_or(NULL_PTR);
+    let cs_menu_man = unsafe {
+        crate::safe_read_usize(er_game_base::mem::game_data_addr(
+            base,
+            CS_MENU_MAN_GLOBAL_RVA,
+            "CS_MENU_MAN_GLOBAL_RVA",
+        ))
+    }
+    .unwrap_or(NULL_PTR);
     if cs_menu_man == NULL_PTR {
         return (menu_id, TITLE_OWNER_SCAN_START_ADDRESS, false);
     }
@@ -109,7 +118,10 @@ fn title_menu_window_id_flags(base: usize, window: usize) -> (usize, usize, bool
     (menu_id, flags, draw_bit_set)
 }
 
-unsafe fn title_logo_gfx_current_frame(base: usize, title_logo_back_view_parts: usize) -> i32 {
+pub(super) unsafe fn title_logo_gfx_current_frame(
+    base: usize,
+    title_logo_back_view_parts: usize,
+) -> i32 {
     if title_logo_back_view_parts == TITLE_OWNER_SCAN_START_ADDRESS
         || title_logo_back_view_parts == 0
     {
@@ -136,8 +148,7 @@ unsafe fn title_logo_gfx_current_frame(base: usize, title_logo_back_view_parts: 
     if !crate::vtable_in_game_image(vtable, base) {
         return TITLE_LOGO_GFX_UNKNOWN_FRAME;
     }
-    let Some(resolve_value_addr) = (unsafe { crate::safe_read_usize(vtable + 0x8) })
-    else {
+    let Some(resolve_value_addr) = (unsafe { crate::safe_read_usize(vtable + 0x8) }) else {
         return TITLE_LOGO_GFX_UNKNOWN_FRAME;
     };
     if resolve_value_addr == 0 || resolve_value_addr == TITLE_OWNER_SCAN_START_ADDRESS {
@@ -155,7 +166,16 @@ unsafe fn title_logo_gfx_current_frame(base: usize, title_logo_back_view_parts: 
     if value == 0 || value == TITLE_OWNER_SCAN_START_ADDRESS {
         return TITLE_LOGO_GFX_UNKNOWN_FRAME;
     }
-    let current_frame: unsafe extern "system" fn(usize) -> i32 =
-        unsafe { std::mem::transmute(match crate::gated_game_fn(TITLE_LOGO_GFX_CURRENT_FRAME_RVA, "TITLE_LOGO_GFX_CURRENT_FRAME_RVA") { Some(address) => address, None => return 0 }) };
+    let current_frame: unsafe extern "system" fn(usize) -> i32 = unsafe {
+        std::mem::transmute(
+            match crate::gated_game_fn(
+                TITLE_LOGO_GFX_CURRENT_FRAME_RVA,
+                "TITLE_LOGO_GFX_CURRENT_FRAME_RVA",
+            ) {
+                Some(address) => address,
+                None => return 0,
+            },
+        )
+    };
     unsafe { current_frame(value) }
 }

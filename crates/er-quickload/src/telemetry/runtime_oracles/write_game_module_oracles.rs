@@ -1,7 +1,10 @@
+#[allow(unused_imports)]
+use super::*;
+
 // The game-module oracle emission spine: the order the `oracles_*.rs` subsystems emit in. Keep it
 // stable; runs are diffed by field order.
 
-fn write_game_module_oracles(body: &mut String) {
+pub(super) fn write_game_module_oracles(body: &mut String) {
     // Outside the `game_module_base` gate: the frame-time counters are ours.
     write_frame_pacing_oracles(body);
     if let Ok(base) = crate::game_module_base() {

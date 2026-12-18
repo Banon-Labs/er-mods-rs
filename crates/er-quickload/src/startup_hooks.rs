@@ -14,6 +14,10 @@
 //! The loading-screen portrait capture pipeline and stats producer are in
 //! `er-loading-portrait-core`.
 
+// `crate::constants` re-exports this crate and, through `er_title_flow`, the telemetry counters
+// below. The compiler credits a name's uses to only one of two re-exports of the same item, so
+// these can read as unused.
+#[allow(unused_imports)]
 pub(crate) use er_loading_portrait_core::*;
 
 pub(crate) use er_telemetry_core::counters::BOOT_SAVE_CONTAINER_MATCHES_RUNTIME;
@@ -21,21 +25,6 @@ pub(crate) use er_telemetry_core::counters::CORRUPTED_SAVE_SEEN_COUNT;
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_telemetry_core::counters::MSGBOX_BUILDS_AT_SWITCH_ARM;
 pub(crate) use er_telemetry_core::counters::NETWORK_CHECK_SHORTCIRCUIT_COUNT;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_BAD_FRAMES;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_BAD_FRAMES_TOTAL;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_BAD_MASK;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_CAPTURE_EFFECTIVE_ID;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_CAPTURE_VERDICT;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_FIRST_EFFECTIVE_ID;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_FIRST_UNK0;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_FIRST_UNKD4;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_FIRST_UNKD8;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_ORACLE_SLOT;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_ORACLE_WINDOW;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_RECORD_PARAM_ID;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_SAMPLED_FRAMES;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_WINDOWS_BAD;
-pub(crate) use er_telemetry_core::counters::PORTRAIT_EQUIP_WINDOWS_SAMPLED;
 pub(crate) use er_telemetry_core::counters::PORTRAIT_FACE_IDENTITY_CHECKS;
 pub(crate) use er_telemetry_core::counters::PORTRAIT_FACE_IDENTITY_MISMATCHES;
 pub(crate) use er_telemetry_core::counters::SAVE_DEST_CANCEL_COUNT;
@@ -74,6 +63,15 @@ pub(crate) use er_telemetry_core::counters::WINRECONFIG_EARLY_APPLY_RESULT;
 pub(crate) use er_telemetry_core::counters::WINRECONFIG_MOVE_WINDOW_CALLS;
 pub(crate) use er_telemetry_core::counters::WINRECONFIG_SET_WINDOW_LONG_CALLS;
 pub(crate) use er_telemetry_core::counters::WINRECONFIG_SET_WINDOW_POS_CALLS;
+#[allow(unused_imports)]
+pub(crate) use er_telemetry_core::counters::{
+    PORTRAIT_EQUIP_BAD_FRAMES, PORTRAIT_EQUIP_BAD_FRAMES_TOTAL, PORTRAIT_EQUIP_BAD_MASK,
+    PORTRAIT_EQUIP_CAPTURE_EFFECTIVE_ID, PORTRAIT_EQUIP_CAPTURE_VERDICT,
+    PORTRAIT_EQUIP_FIRST_EFFECTIVE_ID, PORTRAIT_EQUIP_FIRST_UNK0, PORTRAIT_EQUIP_FIRST_UNKD4,
+    PORTRAIT_EQUIP_FIRST_UNKD8, PORTRAIT_EQUIP_ORACLE_SLOT, PORTRAIT_EQUIP_ORACLE_WINDOW,
+    PORTRAIT_EQUIP_RECORD_PARAM_ID, PORTRAIT_EQUIP_SAMPLED_FRAMES, PORTRAIT_EQUIP_WINDOWS_BAD,
+    PORTRAIT_EQUIP_WINDOWS_SAMPLED,
+};
 mod loading_cover;
 pub(crate) use loading_cover::*;
 

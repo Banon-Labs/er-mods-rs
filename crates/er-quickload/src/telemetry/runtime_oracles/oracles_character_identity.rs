@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use super::*;
+
 // Loaded-character identity oracles: the GameDataMan/PlayerGameData read (level, vitals, runes,
 // face data, name, stats) and the play-time world-live clock derived from the same singleton.
 //
@@ -5,7 +8,7 @@
 // telemetry write samples the clock once.
 
 /// Returns `play_time_live`: the world clock has advanced past this load epoch's threshold.
-fn write_character_identity_oracles(body: &mut String) -> bool {
+pub(super) fn write_character_identity_oracles(body: &mut String) -> bool {
     const NULL_PTR: usize = 0;
     // Identity oracle: loaded character values that should match the chosen save slot.
     // These mirror ER-Save-File-Readers' player_game_data models (health/fp today, broader
@@ -22,22 +25,16 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
     let pgd = if gdm == NULL_PTR {
         NULL_PTR
     } else {
-        unsafe {
-            crate::safe_read_usize(
-                gdm + crate::GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET,
-            )
-        }
-        .unwrap_or(NULL_PTR)
+        unsafe { crate::safe_read_usize(gdm + crate::GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) }
+            .unwrap_or(NULL_PTR)
     };
     // GameDataMan::play_time (u32 ms): advances only while the world simulation steps.
     const PLAY_TIME_READ_FAIL: i64 = -1;
     let play_time_ms: i64 = if gdm == NULL_PTR {
         PLAY_TIME_READ_FAIL
     } else {
-        unsafe {
-            crate::safe_read_usize(gdm + crate::GAME_DATA_MAN_PLAY_TIME_A0_OFFSET)
-        }
-        .map_or(PLAY_TIME_READ_FAIL, |v| i64::from((v & 0xffff_ffff) as u32))
+        unsafe { crate::safe_read_usize(gdm + crate::GAME_DATA_MAN_PLAY_TIME_A0_OFFSET) }
+            .map_or(PLAY_TIME_READ_FAIL, |v| i64::from((v & 0xffff_ffff) as u32))
     };
     // World clock live: a >=1s rise of play_time past this load epoch's first-seen value (also in
     // the input-trace jsonl). Necessary, not sufficient, for control.
@@ -84,8 +81,7 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
         if pgd == NULL_PTR {
             ZERO_U32
         } else {
-            unsafe { crate::safe_read_usize(pgd + offset) }
-                .map_or(ZERO_U32, |value| value as u32)
+            unsafe { crate::safe_read_usize(pgd + offset) }.map_or(ZERO_U32, |value| value as u32)
         }
     };
     let read_pgd_u8 = |offset: usize| -> u8 {
@@ -182,9 +178,7 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
     let mut name_idx = IDX_START;
     while pgd != NULL_PTR && name_idx < crate::PGD_NAME_LEN_U16 {
         name_units[name_idx] = unsafe {
-            crate::safe_read_usize(
-                pgd + crate::PGD_NAME_9C_OFFSET + name_idx * U16_STRIDE,
-            )
+            crate::safe_read_usize(pgd + crate::PGD_NAME_9C_OFFSET + name_idx * U16_STRIDE)
         }
         .map_or(ZERO_U16, |value| value as u16);
         name_idx += IDX_STEP;

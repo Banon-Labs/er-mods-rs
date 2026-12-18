@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use super::*;
 
 /// Read-only save-data snapshot: confirm GameDataMan (`game_data_man_ptr_or_null()`) and its `CS::ProfileSummary`
 /// container (`+SLOT_MANAGER_CONTAINER_OFFSET`) are built cold, read the per-slot
@@ -22,27 +24,19 @@ pub(crate) fn write_save_data_snapshot_telemetry(body: &mut String) {
     let profile_summary = if game_data_man == NULL_POINTER_VALUE {
         NULL_POINTER_VALUE
     } else {
-        unsafe {
-            crate::safe_read_usize(
-                game_data_man + crate::SLOT_MANAGER_CONTAINER_OFFSET,
-            )
-        }
-        .unwrap_or(NULL_POINTER_VALUE)
+        unsafe { crate::safe_read_usize(game_data_man + crate::SLOT_MANAGER_CONTAINER_OFFSET) }
+            .unwrap_or(NULL_POINTER_VALUE)
     };
     let slot_active_bytes = if profile_summary == NULL_POINTER_VALUE {
         None
     } else {
-        unsafe {
-            crate::safe_read_usize(profile_summary + PROFILE_SLOT_ACTIVE_ARRAY_OFFSET)
-        }
+        unsafe { crate::safe_read_usize(profile_summary + PROFILE_SLOT_ACTIVE_ARRAY_OFFSET) }
     };
     let save_mgr = crate::game_man_ptr_or_null();
     let deserialize_ready = if save_mgr == NULL_POINTER_VALUE {
         None
     } else {
-        unsafe {
-            crate::safe_read_usize(save_mgr + GAME_MAN_DESERIALIZE_READY_DF0_OFFSET)
-        }
+        unsafe { crate::safe_read_usize(save_mgr + GAME_MAN_DESERIALIZE_READY_DF0_OFFSET) }
     };
 
     // FD4 async-IO drain subsystem (read-only). The save-IO queue workers live in the global thread
@@ -57,14 +51,31 @@ pub(crate) fn write_save_data_snapshot_telemetry(body: &mut String) {
         core::mem::offset_of!(IoDeviceSnapshotLayout, inflight);
     const IO_DEVICE_REQHANDLE_20_OFFSET: usize =
         core::mem::offset_of!(IoDeviceSnapshotLayout, request_handle);
-    let io_pool = unsafe { crate::safe_read_usize(er_game_base::mem::game_data_addr(base, FD4_IO_POOL_RVA, "FD4_IO_POOL_RVA")) }
-        .unwrap_or(NULL_POINTER_VALUE);
-    let io_worker_manager =
-        unsafe { crate::safe_read_usize(er_game_base::mem::game_data_addr(base, FD4_IO_WORKER_MANAGER_RVA, "FD4_IO_WORKER_MANAGER_RVA")) }
-            .unwrap_or(NULL_POINTER_VALUE);
+    let io_pool = unsafe {
+        crate::safe_read_usize(er_game_base::mem::game_data_addr(
+            base,
+            FD4_IO_POOL_RVA,
+            "FD4_IO_POOL_RVA",
+        ))
+    }
+    .unwrap_or(NULL_POINTER_VALUE);
+    let io_worker_manager = unsafe {
+        crate::safe_read_usize(er_game_base::mem::game_data_addr(
+            base,
+            FD4_IO_WORKER_MANAGER_RVA,
+            "FD4_IO_WORKER_MANAGER_RVA",
+        ))
+    }
+    .unwrap_or(NULL_POINTER_VALUE);
     let stream_task = crate::runtime_heap_allocator_ptr_or_null();
-    let io_device = unsafe { crate::safe_read_usize(er_game_base::mem::game_data_addr(base, IO_DEVICE_SINGLETON_RVA, "IO_DEVICE_SINGLETON_RVA")) }
-        .unwrap_or(NULL_POINTER_VALUE);
+    let io_device = unsafe {
+        crate::safe_read_usize(er_game_base::mem::game_data_addr(
+            base,
+            IO_DEVICE_SINGLETON_RVA,
+            "IO_DEVICE_SINGLETON_RVA",
+        ))
+    }
+    .unwrap_or(NULL_POINTER_VALUE);
     let io_inflight = if io_device == NULL_POINTER_VALUE {
         None
     } else {
@@ -449,7 +460,8 @@ pub(crate) fn note_ls_portrait_capture(w: u32, h: u32, px: &[u8]) -> bool {
         LS_PORTRAIT_REJECTED_PUBLISHES.fetch_add(1, Ordering::SeqCst);
         // Stamp why (neutral share) and when (version), and split warm-up rejects from mid-window
         // ones (see `reject_is_warmup`).
-        er_telemetry_core::counters::LS_PORTRAIT_REJECT_LAST_VERSION.store(version, Ordering::SeqCst);
+        er_telemetry_core::counters::LS_PORTRAIT_REJECT_LAST_VERSION
+            .store(version, Ordering::SeqCst);
         er_telemetry_core::counters::LS_PORTRAIT_REJECT_LAST_NEUTRAL_PCT
             .store(neutral_pct, Ordering::SeqCst);
         let warmup = reject_is_warmup(
