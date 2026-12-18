@@ -264,12 +264,25 @@ def crate_dir_of(path: str, repo: pathlib.Path) -> str | None:
     return None
 
 
+# A crate directory as it can appear inside a Bash command's text, with or without a file after it:
+# `cd crates/<name> && sed -i ... src/lib.rs`, `git mv crates/<name>/src/dir ...`, `W=crates/<name>`.
+CRATE_DIR_IN_TEXT = re.compile(r"(?<![A-Za-z0-9_.-])((?:crates|third_party)/[A-Za-z0-9_-]+)(?![A-Za-z0-9_.-])")
+
+
 def targets_from_event(event: dict) -> list[str]:
     """The Rust files a pending tool call would touch, as far as the event names them.
 
     For the write tools that is `tool_input.file_path`. For Bash it is every `.rs` path under a
-    crate root mentioned anywhere in the command, reads included: the policy decides which of them
-    are writes, and judging a read one as well can only make the verdict stricter.
+    crate root mentioned anywhere in the command, reads included, plus a stand-in file for every
+    crate directory the command names without a `.rs` path in it and for the crate the command
+    runs in (`cwd`). The policy resolves a Bash write the way the shell would -- a directory that
+    `git mv` moves, a relative path after a `cd`, a variable assigned in the command -- and judges
+    it against the crates the verdict lists, so every crate it could resolve to has to be judged
+    here. Measured: while only literal `crates/<c>/**.rs` paths were, a `git mv` of a directory of
+    er-quickload named none, so the check reported the newest record in the log, a waiver for
+    er-quit-menu-core recorded a second after er-quickload's, and the policy refused the
+    er-quickload write that the Edit tool was admitted for. Each crate is judged against its own
+    newest record (`check`), so a crate named only by a read opens nothing but itself.
     """
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -278,9 +291,18 @@ def targets_from_event(event: dict) -> list[str]:
     if isinstance(file_path, str) and file_path:
         return [file_path]
     command = tool_input.get("command")
-    if isinstance(command, str):
-        return RUST_TARGET_IN_TEXT.findall(command)
-    return []
+    if not isinstance(command, str):
+        return []
+    targets = RUST_TARGET_IN_TEXT.findall(command)
+    named = set(CRATE_DIR_IN_TEXT.findall(command))
+    cwd = event.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        in_cwd = CRATE_DIR_IN_TEXT.findall(cwd)
+        if in_cwd:
+            named.add(in_cwd[-1])
+    covered = {crate_dir_of(target, REPO_ROOT) for target in targets}
+    targets += [f"{crate}/src/lib.rs" for crate in sorted(named) if crate not in covered]
+    return targets
 
 
 def spending_pathspecs(targets: list[str], repo: pathlib.Path) -> list[str] | None:
@@ -1177,85 +1199,149 @@ def crate_targets(crates) -> list[str]:
     return [f"crates/{crate}/src/lib.rs" for crate in crates or ()]
 
 
-def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
-    """Print one verdict line. `PROVEN` is the only one the policy opens on.
+def judge(row: dict, head: int | None, scope: set[str]) -> tuple[int, str]:
+    """`(exit code, verdict line)` for one record against the newest commit that spends it.
 
-    `targets` are the files the pending edit touches. Only a record naming one of their crates
-    counts, only a commit to their crates spends it, and the verdict's `crate=` field lists the
-    crates of the edit that record opens -- the policy opens those and nothing else. Without targets
-    every committed Rust change spends, and the verdict lists the record's own crates.
+    `scope` is what a Frida verdict's `crate=` field lists; the per-crate kinds list their own.
     """
-    crates = {
-        crate.rsplit("/", 1)[-1]
-        for crate in (crate_dir_of(target, repo) for target in targets or [])
-        if crate is not None
-    }
-    row = newest_record(log_path(), crates or None)
-    if row is None:
-        newest = newest_record(log_path())
-        if crates and newest is not None:
-            print(
-                f"UNPROVEN no-evidence-for-crate crate={','.join(sorted(crates))} no record names "
-                f"it; the newest is {describe(newest)}"
-            )
-            return 1
-        print("UNPROVEN no-frida-evidence nothing has attached to the game and reported back")
-        return 1
-
-    scope = licensed_crates(row) & crates if crates else licensed_crates(row)
-    head = head_commit_time(repo, spending_pathspecs(targets or [], repo))
+    spent = head is not None and int(row.get("at", 0)) <= head
     if row.get("kind") == "static":
-        if head is not None and int(row.get("at", 0)) <= head:
-            print(SPENT_VERDICT)
-            return 1
+        if spent:
+            return 1, SPENT_VERDICT
         # Anchored like the telemetry verdict: `crate=` straight after the two fixed words.
-        print(
+        return 0, (
             f"PROVEN static crate={row.get('crate', '?')} rva={row.get('rva', '?')} "
             f"reference={row.get('reference_image', '?')}@{row.get('reference_va', '?')} "
             f"concrete_bytes={row.get('concrete_bytes', '?')}"
         )
-        return 0
 
     if row.get("kind") == "telemetry":
-        if head is not None and int(row.get("at", 0)) <= head:
-            print(SPENT_VERDICT)
-            return 1
+        if spent:
+            return 1, SPENT_VERDICT
         # `crate=` sits directly after the two fixed words because the policy anchors its match
         # there: everything to the right of it is free text that must not be able to impersonate
         # the field that decides which crate this opens.
-        print(
+        return 0, (
             f"PROVEN telemetry crate={row.get('crate', '?')} "
             f"log={row.get('log', '?')} line={row.get('line', '?')!r}"
         )
-        return 0
 
     if row.get("kind") == "waiver":
-        if head is not None and int(row.get("at", 0)) <= head:
-            print(SPENT_VERDICT)
-            return 1
+        if spent:
+            return 1, SPENT_VERDICT
         # Same anchoring as the telemetry verdict: the policy reads `crate=` straight after the
         # two fixed words, and the user's reason to the right of it is free text.
-        print(f"PROVEN waiver crate={row.get('crate', '?')} reason={row.get('reason', '?')!r}")
-        return 0
+        return 0, f"PROVEN waiver crate={row.get('crate', '?')} reason={row.get('reason', '?')!r}"
 
     messages = int(row.get("messages", 0) or 0)
     if messages <= 0:
-        print(
+        return 1, (
             f"UNPROVEN silent-session the last watch on {row.get('agent', '?')} "
             f"reported {messages} messages, so it observed nothing"
         )
-        return 1
 
-    if head is not None and int(row.get("at", 0)) <= head:
-        print(SPENT_VERDICT)
-        return 1
+    if spent:
+        return 1, SPENT_VERDICT
 
     # `crate=` sits straight after the two fixed words, as in the other verdicts, and is empty for a
     # session that names no crate: the policy's match needs at least one name, so that opens none.
-    print(
+    return 0, (
         f"PROVEN frida crate={','.join(sorted(scope))} agent={row.get('agent', '?')} "
         f"pid={row.get('pid', '?')} messages={messages} seconds={row.get('seconds', '?')}"
     )
+
+
+def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
+    """Print one verdict line. `PROVEN` is the only one the policy opens on.
+
+    `targets` are the files the pending edit touches. Each of their crates is judged on its own:
+    only a record naming that crate counts for it, and only a commit to that crate spends it. The
+    verdict's `crate=` field lists every crate of the edit that its own record opens -- the policy
+    opens those and nothing else -- and the crates left shut follow as free text. Without targets
+    every committed Rust change spends, and the verdict lists the newest record's own crates.
+
+    Measured, the failure this shape closes: with one newest record across all the crates of an
+    edit, a Bash command that named er-quickload and er-quit-menu-core opened only the crate whose
+    waiver was a second newer, and the write to the other was refused although its own waiver
+    stood.
+    """
+    dirs: dict[str, str] = {}
+    outside_any_crate = not targets
+    for target in targets or []:
+        crate_dir = crate_dir_of(target, repo)
+        if crate_dir is None:
+            outside_any_crate = True
+        else:
+            dirs.setdefault(crate_dir.rsplit("/", 1)[-1], crate_dir)
+
+    if not dirs:
+        row = newest_record(log_path())
+        if row is None:
+            print("UNPROVEN no-frida-evidence nothing has attached to the game and reported back")
+            return 1
+        code, line = judge(row, head_commit_time(repo, None), licensed_crates(row))
+        print(line)
+        return code
+
+    # A target outside any crate spends on every Rust commit, the rule as it stood before targets
+    # were mapped; `spending_pathspecs` makes the same choice.
+    whole_tree_head = head_commit_time(repo, None) if outside_any_crate else None
+    proven: list[tuple[str, dict, str]] = []
+    shut: list[tuple[str, str]] = []
+    newest_any = newest_record(log_path())
+    for crate in sorted(dirs):
+        row = newest_record(log_path(), {crate})
+        if row is None:
+            if newest_any is None:
+                line = "UNPROVEN no-frida-evidence nothing has attached to the game and reported back"
+            else:
+                line = (
+                    f"UNPROVEN no-evidence-for-crate crate={crate} no record names it; the newest "
+                    f"is {describe(newest_any)}"
+                )
+            shut.append((crate, line))
+            continue
+        if outside_any_crate:
+            head = whole_tree_head
+        else:
+            head = head_commit_time(repo, [f"{dirs[crate]}/**/*.rs"])
+        code, line = judge(row, head, {crate})
+        if code == 0:
+            proven.append((crate, row, line))
+        else:
+            shut.append((crate, line))
+
+    if not proven:
+        if len(shut) == 1:
+            print(shut[0][1])
+        elif newest_any is not None and all(
+            line.startswith("UNPROVEN no-evidence-for-crate ") for _, line in shut
+        ):
+            names = ",".join(crate for crate, _ in shut)
+            print(
+                f"UNPROVEN no-evidence-for-crate crate={names} no record names them; the newest "
+                f"is {describe(newest_any)}"
+            )
+        else:
+            print(" | ".join(f"{crate}: {line}" for crate, line in shut))
+        return 1
+
+    # One record that opens all of these crates (a Frida session naming them) prints once, with
+    # every one of them in its `crate=` field.
+    first_row, first_line = proven[0][1], proven[0][2]
+    if all(row == first_row for _, row, _ in proven):
+        line = first_line
+        if len(proven) > 1:
+            line = judge(first_row, None, {crate for crate, _, _ in proven})[1]
+    else:
+        # A record per crate. The `crate=` field lists every crate that is open; each record's
+        # own verdict follows as free text, which the policy never reads.
+        kind = first_line.split(" ", 2)[1]
+        names = ",".join(crate for crate, _, _ in proven)
+        line = f"PROVEN {kind} crate={names} per-crate: " + " | ".join(text for _, _, text in proven)
+    if shut:
+        line += " ; still shut: " + " | ".join(f"{crate}: {text}" for crate, text in shut)
+    print(line)
     return 0
 
 
@@ -1416,6 +1502,43 @@ def selftest() -> int:
                 f"each of two waivers recorded together still opens its own crate ({crate})",
                 code == 0 and verdict.getvalue().strip().startswith(f"PROVEN waiver crate={crate} "),
             )
+
+        # The same two waivers, judged from a Bash event the way the signal hands it over. The
+        # failure: an er-quickload waiver and an er-quit-menu-core waiver recorded a second apart,
+        # Edit on er-quickload admitted, while `git mv` of an er-quickload directory was refused
+        # with `PROVEN waiver crate=er-quit-menu-core`: it named no `.rs` path, so the check judged
+        # no crate and reported the newest record in the log.
+        def bash_verdict(command: str, cwd: str = "") -> tuple[int, str]:
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            if cwd:
+                event["cwd"] = cwd
+            return verdict_of(fake_repo, targets_from_event(event))
+
+        for label, command, cwd in (
+            ("a `sed -i` on a file", "sed -i 's/a/b/' crates/demo-crate/src/lib.rs", ""),
+            ("a `git mv` of a file", "git mv crates/demo-crate/src/a.rs crates/demo-crate/src/b.rs", ""),
+            ("a `git mv` of a directory", "git mv crates/demo-crate/src/exp crates/demo-crate/src/x", ""),
+            ("a `sed -i` after a `cd`", "cd crates/demo-crate && sed -i 's/a/b/' src/lib.rs", ""),
+            ("a `sed -i` run inside the crate", "sed -i 's/a/b/' src/lib.rs", "/w/crates/demo-crate"),
+            (
+                "a `sed -i` that also reads the other crate",
+                "sed -i 's/a/b/' crates/demo-crate/src/lib.rs crates/other-crate/src/lib.rs",
+                "",
+            ),
+        ):
+            code, said = bash_verdict(command, cwd)
+            ok(
+                f"two waivers recorded together: {label} of the older one's crate opens it",
+                code == 0
+                and re.match(r"PROVEN waiver crate=([A-Za-z0-9_,-]+)", said) is not None
+                and "demo-crate"
+                in re.match(r"PROVEN waiver crate=([A-Za-z0-9_,-]+)", said).group(1).split(","),
+            )
+        code, said = bash_verdict("sed -i 's/a/b/' crates/third-crate/src/lib.rs")
+        ok(
+            "and a Bash write to a crate neither waiver names stays shut",
+            code == 1 and said.startswith("UNPROVEN no-evidence-for-crate crate=third-crate "),
+        )
         code, said = verdict_of(fake_repo, crate_targets(["third-crate"]))
         ok(
             "--check --crate judges that crate, not the newest record for another",
@@ -1506,9 +1629,16 @@ def selftest() -> int:
             "a commit to the edited crate after the measurement spends it",
             check(git_repo, ["crates/other/src/ttf.rs"]) == 1,
         )
+        # Each crate is judged on its own: the spent one stays shut, which the policy enforces by
+        # finding it missing from `crate=`, and the unspent one is not shut along with it.
+        code, said = verdict_of(
+            git_repo, ["crates/measured/src/board.rs", "crates/other/src/ttf.rs"]
+        )
         ok(
-            "an edit naming both crates is spent by either",
-            check(git_repo, ["crates/measured/src/board.rs", "crates/other/src/ttf.rs"]) == 1,
+            "an edit naming both crates opens only the one whose measurement is unspent",
+            code == 0
+            and said.startswith("PROVEN frida crate=measured agent=x.js ")
+            and "still shut: other: UNPROVEN spent-by-commit" in said,
         )
         ok("no target at all falls back to every Rust commit", check(git_repo, []) == 1)
         ok(
