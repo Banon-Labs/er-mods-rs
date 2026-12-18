@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Merge pull requests once they are ready, and stop at the first one that cannot be.
 
-    python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo `OWNER/NAME`] [--interval `SECONDS`]
+    python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo `OWNER/NAME` [--checkout `PATH`]]
+        [--interval `SECONDS`]
     python3 scripts/merge-when-ready.py --selftest
 
 Run it with run_in_background. Each round it reads every PR still open (`gh pr view`, `gh pr
@@ -10,6 +11,12 @@ all passed or were skipped (or that reports no checks in a repository with no Gi
 workflows, which will never report any), with `gh pr merge <N> --merge`, then runs `scripts/after-merge-cleanup.py
 <N>` to remove the worktree that held its branch. A PR merged by someone else gets the same cleanup;
 a PR closed without merging is dropped.
+
+The cleanup reads PR numbers in the repository of a local checkout: this one, or `--checkout`.
+When `--repo` names a repository this checkout's origin is not, and no `--checkout` of it is given,
+no cleanup runs and the exit is 6: a merged cupcake-config pull request was once cleaned up as the
+pull request of the same number here, a different branch, whose worktree would have been removed
+had one held it.
 
 It exits as soon as something needs the agent, so the task notification fires then and not hours
 later:
@@ -69,6 +76,7 @@ def run_process(argv: list[str]) -> tuple[int, str, str]:
 class Merger:
     prs: list[int]
     repo: str | None = None
+    checkout: str | None = None
     interval: float = 30.0
     run: Runner = run_process
     sleep: Callable[[float], None] = time.sleep
@@ -94,8 +102,22 @@ class Merger:
             self.last_note[pr] = text
             self.out(f"PR #{pr}: {text}")
 
+    def origin_is_repo(self) -> bool:
+        """Whether this checkout's origin is `--repo`, so a PR number means the same PR here."""
+        rc, so, _ = self.run(["git", "-C", str(HERE), "remote", "get-url", "origin"])
+        url = so.strip().removesuffix(".git").replace(":", "/")
+        return rc == 0 and "/".join(url.split("/")[-2:]).lower() == (self.repo or "").lower()
+
     def cleanup(self, pr: int) -> None:
-        rc, so, se = self.run([sys.executable, str(CLEANUP), str(pr)])
+        argv = [sys.executable, str(CLEANUP), str(pr)]
+        if self.checkout:
+            argv += ["--repo", self.checkout]
+        elif self.repo and not self.origin_is_repo():
+            self.cleanup_kept.append(pr)
+            self.out(f"PR #{pr}: merged in {self.repo}, which this checkout's origin is not; "
+                     "no cleanup ran (pass --checkout with a local checkout of it)")
+            return
+        rc, so, se = self.run(argv)
         for line in (so + se).splitlines():
             self.out(f"  {line}")
         if rc != 0:
@@ -236,7 +258,9 @@ class FakeGh:
     likewise; `merge[pr]` is the (rc, stderr) `gh pr merge` returns. A merge that succeeds makes
     later reads say `MERGED`."""
 
-    def __init__(self, views, checks=None, merge=None, cleanup_rc=0, workflows=(0, "3")):
+    def __init__(self, views, checks=None, merge=None, cleanup_rc=0, workflows=(0, "3"),
+                 origin=(0, "git@github.com:Banon-Labs/er-mods-rs.git\n")):
+        self.origin = origin  # (rc, stdout) of `git remote get-url origin`
         self.views = {k: list(v) for k, v in views.items()}
         self.checks = {k: list(v) for k, v in (checks or {}).items()}
         self.merge = merge or {}
@@ -253,6 +277,10 @@ class FakeGh:
         self.calls.append(argv)
         if argv[1] == str(CLEANUP):
             return self.cleanup_rc, f"cleanup {argv[2]}\n", ""
+        if argv[0] == "git":
+            assert argv[3:] == ["remote", "get-url", "origin"], argv
+            rc, so = self.origin
+            return rc, so, "" if rc == 0 else "fatal: not a git repository"
         assert argv[0] == "gh", argv
         if argv[1] == "api":
             assert argv[2].endswith("/actions/workflows") and argv[3:] == ["--jq", ".total_count"], argv
@@ -288,10 +316,10 @@ PENDING = [{"name": "stage / lint", "bucket": "pending"}, {"name": "report", "bu
 RED = [{"name": "stage / lint", "bucket": "fail"}, {"name": "report", "bucket": "pass"}]
 
 
-def _run(fake: FakeGh, prs, repo=None) -> tuple[int, list[str], int]:
+def _run(fake: FakeGh, prs, repo=None, checkout=None) -> tuple[int, list[str], int]:
     lines: list[str] = []
     sleeps: list[float] = []
-    m = Merger(prs, repo=repo, interval=1, run=fake, sleep=sleeps.append, out=lines.append)
+    m = Merger(prs, repo=repo, checkout=checkout, interval=1, run=fake, sleep=sleeps.append, out=lines.append)
     return m.run_until_done(), lines, len(sleeps)
 
 
@@ -426,10 +454,16 @@ def selftest() -> int:
 
     # No checks in a repository with no workflows (Banon-Labs/cupcake-config): it merges.
     fake = FakeGh({24: [_open()]}, workflows=(0, "0\n"))
-    rc, lines, sleeps = _run(fake, [24], repo="Banon-Labs/cupcake-config")
+    rc, lines, sleeps = _run(fake, [24], repo="Banon-Labs/cupcake-config",
+                             checkout="/home/u/.config/cupcake")
     check("no checks without workflows merges", rc == EXIT_OK and sleeps == 0
           and merges(fake) == [["gh", "pr", "merge", "24", "--merge", "--repo", "Banon-Labs/cupcake-config"]],
           (rc, sleeps, lines, merges(fake)))
+    check("--checkout reaches the cleanup as its --repo",
+          [c[2:] for c in fake.calls if c[1] == str(CLEANUP)] == [["24", "--repo", "/home/u/.config/cupcake"]],
+          fake.calls)
+    check("--checkout skips the origin comparison", not [c for c in fake.calls if c[0] == "git"],
+          fake.calls)
     check("no-workflows repo is said once",
           sum("no GitHub Actions workflows" in line for line in lines) == 1, lines)
 
@@ -453,6 +487,29 @@ def selftest() -> int:
     check("parse '#5'", parse_pr("#5") == 5, parse_pr("#5"))
 
     print(f"\n{'PASS' if not failures else 'FAIL'}: {len(failures)} failure(s)")
+    # The incident: a cupcake-config pull request merged, and the cleanup read its number as a
+    # pull request of this repository, a different branch. With --repo naming another repository
+    # and no --checkout, no cleanup runs and the exit says a worktree may be left.
+    fake = FakeGh({25: [_open()]}, {25: [GREEN]})
+    rc, lines, _ = _run(fake, [25], repo="Banon-Labs/cupcake-config")
+    check("foreign repo without --checkout runs no cleanup", not cleanups(fake), fake.calls)
+    check("foreign repo without --checkout exits 6", rc == EXIT_CLEANUP_KEPT, (rc, lines))
+    check("foreign repo without --checkout says why",
+          any("which this checkout's origin is not" in line for line in lines), lines)
+
+    # --repo naming this checkout's own origin (any URL form, any case) still cleans up.
+    for url in ("git@github.com:Banon-Labs/er-mods-rs.git\n", "https://github.com/banon-labs/ER-MODS-RS\n"):
+        fake = FakeGh({26: [_open()]}, {26: [GREEN]}, origin=(0, url))
+        rc, lines, _ = _run(fake, [26], repo="Banon-Labs/er-mods-rs")
+        check(f"own origin {url.strip()} cleans up", rc == EXIT_OK and cleanups(fake) == ["26"],
+              (rc, lines))
+
+    # An unreadable origin is not taken as a match.
+    fake = FakeGh({27: [_open()]}, {27: [GREEN]}, origin=(128, ""))
+    rc, _, _ = _run(fake, [27], repo="Banon-Labs/er-mods-rs")
+    check("unreadable origin runs no cleanup", rc == EXIT_CLEANUP_KEPT and not cleanups(fake),
+          (rc, fake.calls))
+
     return 0 if not failures else 1
 
 
@@ -467,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("prs", nargs="*", type=parse_pr, help="pull request numbers (#N accepted)")
     ap.add_argument("--repo", default=None, help="OWNER/NAME, passed to gh as --repo")
+    ap.add_argument("--checkout", default=None,
+                    help="a local checkout of --repo, where after-merge-cleanup looks for worktrees")
     ap.add_argument("--interval", type=float, default=30.0, help="seconds between rounds (default 30)")
     ap.add_argument("--selftest", action="store_true", help="run the offline tests with a fake gh")
     a = ap.parse_args(argv)
@@ -475,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.prs:
         ap.print_usage(sys.stderr)
         return EXIT_UNREADABLE
-    return Merger(a.prs, repo=a.repo, interval=a.interval).run_until_done()
+    return Merger(a.prs, repo=a.repo, checkout=a.checkout, interval=a.interval).run_until_done()
 
 
 if __name__ == "__main__":
