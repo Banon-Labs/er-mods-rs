@@ -1,6 +1,6 @@
 # METADATA
 # scope: package
-# title: Answer the question asked, not a non-event nobody raised
+# title: Answer the question asked, and meet a challenge with the fix, not a concession
 # authors: ["er-quickload agents"]
 # custom:
 #   severity: HIGH
@@ -11,8 +11,14 @@
 #     about -- and the answer only started in the second sentence. The user: "If I shouldn't do
 #     it, why do you do it, and I have to remind you not to?". The every-turn reminder to lead
 #     with the answer was in context and did not stop it, so this halts the turn instead. The
-#     signal fires only when the prompt holds a what/how/why/which question that is not about
-#     change or absence and the closing message's first sentence starts with Nothing or None
+#     signal fires (kind=nonevent) only when the prompt holds a what/how/why/which question that
+#     is not about change or absence and the closing message's first sentence starts with Nothing
+#     or None. A second kind (kind=concession): challenged with "How is that a valid reason?", the
+#     agent opened "It isn't a valid reason." and restated the problem. The user: "There is no
+#     response that says "it isn't X" for any situtation. In these cases, a response is NOT the
+#     right act", and "I challenged you because i hoped you would address an issue instead of
+#     re-iterating the issue that I presented". It fires when the prompt holds any question and the
+#     closing message opens with a pronoun and a negated be/do/have ("It isn't", "That was not")
 #     (scripts/cupcake_negated_opener.py, --selftest).
 #   routing:
 #     required_events: ["Stop"]
@@ -26,20 +32,31 @@ halt contains decision if {
 	raw != ""
 	decision := {
 		"rule_id": "ER-EFFECTS-NO-NEGATED-OPENER",
-		"reason": concat("", [
-			"The user asked '",
-			question,
-			"' and your reply opens with something that did not happen: '",
-			opener,
-			"'. They did not ask about that, so it is not the answer, and they have to read past it to find one. Send the reply again with a first sentence that answers their question about their own situation. Drop the non-event, or move it after the answer if it is load-bearing.",
-		]),
+		"reason": reason,
 		"severity": "HIGH",
 	}
 }
 
+reason := concat("", [
+	"The user challenged you ('",
+	question,
+	"') and your reply opens by conceding or negating the point: '",
+	opener,
+	"'. A reply is not the right act here. The user's words: \"There is no response that says \"it isn't X\" for any situtation. In these cases, a response is NOT the right act\", and \"I challenged you because i hoped you would address an issue instead of re-iterating the issue that I presented\". Address the issue: do the work the challenge points at (if a reason you gave for holding work back does not hold, check that work and hand it over). Do not explain or restate the issue, and do not reword the concession. First encode the correction for future agents (a guard plus tests under .cupcake/, or a check the pre-commit hook runs), then do the work, then report what you did.",
+]) if {
+	kind == "concession"
+} else := concat("", [
+	"The user asked '",
+	question,
+	"' and your reply opens with something that did not happen: '",
+	opener,
+	"'. They did not ask about that, so it is not the answer, and they have to read past it to find one. Send the reply again with a first sentence that answers their question about their own situation. Drop the non-event, or move it after the answer if it is load-bearing.",
+])
+
 # --- signal parsing ------------------------------------------------------------------------------
-# NEGOPENER|question=..|opener=..
-# The leading tag carries no "=" so it drops out of the fact map on its own.
+# NEGOPENER|kind=nonevent|concession|question=..|opener=..
+# The leading tag carries no "=" so it drops out of the fact map on its own. A line with no kind
+# (the signal before the concession kind existed) reads as nonevent.
 fact[k] := v if {
 	some kv in split(raw, "|")
 	n := indexof(kv, "=")
@@ -47,6 +64,8 @@ fact[k] := v if {
 	k := trim(substring(kv, 0, n), " \t\r\n")
 	v := trim(substring(kv, n + 1, -1), " \t\r\n")
 }
+
+kind := object.get(fact, "kind", "nonevent")
 
 question := object.get(fact, "question", "")
 

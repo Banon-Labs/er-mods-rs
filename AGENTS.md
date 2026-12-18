@@ -553,8 +553,20 @@ not happen. The Stop guard `.cupcake/policies/claude/no_negated_opener.rego`
 starting with what, how, why or which (after filler such as "OK, so"), the question does not
 itself ask about change or absence ("what changed?", "what's left?", "which failed?"), and the
 closing message's first prose sentence starts with Nothing or None. Who and when questions are
-left out, since "Nobody" or "Not before 3" can be their answer. A rewrite after a halt is judged
-against the Stop hook's own feedback, which holds no such question, so it is never halted twice.
+left out, since "Nobody" or "Not before 3" can be their answer.
+
+A challenge is met with the fix, not with a concession (user correction, after "How is that a
+valid reason?" was answered "It isn't a valid reason." and a restatement of why a push was held
+back: "There is no response that says \"it isn't X\" for any situtation. In these cases, a
+response is NOT the right act", and "I challenged you because i hoped you would address an issue
+instead of re-iterating the issue that I presented"). When the user challenges something the agent
+said or did, the turn addresses the issue: it does the work the challenge points at (there, check
+the held-back commits and hand over their push), and does not explain or restate the issue. The
+same guard halts a turn when the user's prompt holds any question sentence and the closing
+message's first prose sentence opens with a pronoun and a negated be/do/have ("It isn't", "It's
+not", "That isn't", "It wasn't", "That was not", "No, it isn't"), and its halt says to encode the
+correction first, then do the work. A rewrite after either halt is judged against the Stop hook's
+own feedback, which opens a stop-loop turn and is never judged, so it is never halted twice.
 Enforced by `.cupcake/policies/claude/no_negated_opener.rego` over
 `.cupcake/signals/last_assistant_negated_opener.sh` (`scripts/cupcake_negated_opener.py
 --selftest`), tested by `.cupcake/tests/no_negated_opener_test.rego` and the `negated_opener*.jsonl`

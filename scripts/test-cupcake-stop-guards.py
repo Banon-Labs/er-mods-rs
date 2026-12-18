@@ -293,6 +293,32 @@ CASES = [
         "the rewrite after a no_negated_opener halt: the newest prompt is the Stop hook's own "
         "feedback, no wh-question, so the guard cannot halt the same turn twice",
     ),
+    # The conceding opener (user: "There is no response that says \"it isn't X\" for any
+    # situtation", and "I challenged you because i hoped you would address an issue instead of
+    # re-iterating the issue that I presented").
+    Case(
+        "negated_opener_concession.jsonl",
+        "re-iterating the issue that I presented",
+        "'How is that a valid reason?' answered by 'It isn't a valid reason.' and a restatement of "
+        "the held-back push, with nothing done about it: the incident",
+    ),
+    Case(
+        "negated_opener_concession_after_halt.jsonl",
+        None,
+        "the rewrite after a concession halt: the newest prompt is the Stop hook's own feedback, "
+        "which opens a stop-loop turn and is never judged, though it quotes the user's question",
+    ),
+    Case(
+        "negated_opener_concession_no_question.jsonl",
+        None,
+        "'It isn't hard-coded any more' after an instruction, not a question, must NOT halt",
+    ),
+    Case(
+        "negated_opener_concession_acted.jsonl",
+        None,
+        "the same challenge met with the work done ('the push ... is typed into split 41') must "
+        "NOT halt",
+    ),
     # One question a closing message, alone (user correction 2026-12-02: "Give me one question at
     # a time", then "Give me one question at a time without a statement proceeding it").
     Case(

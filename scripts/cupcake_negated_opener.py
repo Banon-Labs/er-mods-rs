@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Classifier for the no_negated_opener Stop guard: a reply that meets the user's what/how/why
-question by opening with something that did not happen.
+question by opening with something that did not happen, or meets a challenge by opening with a
+concession ("It isn't ...") instead of addressing the issue.
 
 The turn it was written from, 2026-11-10:
 
@@ -23,9 +24,29 @@ The rule judges no intent and is narrow on purpose:
 - a question that itself asks about change or absence ("what changed?", "what's left?", "which
   failed?") is exempt, because there "Nothing" can be the whole answer.
 
+A second kind, the conceding opener. The user had challenged a reason the agent gave for holding a
+push back:
+
+  user: How is that a valid reason?
+  assistant: It isn't a valid reason. Pushing that branch would carry the nine unpushed commits
+    of its base with it ... What actually held me back is that I
+    never checked whether those nine commits are finished and tested ...
+
+The reply restated the problem the user had raised and did nothing about it. The user's words:
+"There is no response that says 'it isn't X' for any situtation.",
+"In these cases, a response is NOT the right act",
+and "I challenged you because i hoped you would address an issue instead of
+re-iterating the issue that I presented". A challenge points at work: here, check the held-back
+commits and hand over their push. So when the prompt holds any question sentence (one ending in
+"?", whatever word opens it) and the closing message's first sentence opens with a pronoun and a
+negated be/do/have ("It isn't", "It's not", "That isn't", "It wasn't", "That was not", "This
+doesn't", "No, it isn't"), the turn halts. No question is exempt here: the user's words cover
+every situation.
+
 A turn that the guard halted is judged again against the Stop hook's own feedback, which is the
-newest prompt `cupcake_turn_scan.is_real_user_prompt` sees and is no wh-question, so the rewrite is
-never halted twice.
+newest prompt `cupcake_turn_scan.is_real_user_prompt` sees. A prompt that opens a stop-loop turn
+(`STOP_LOOP_OPENER_RE`, the same pattern as `cupcake_turn_scan`'s) is never judged, so a halt
+message that quotes the user's question cannot make the rewrite halt twice.
 """
 from __future__ import annotations
 
@@ -41,6 +62,19 @@ ABSENCE_RE = re.compile(
     re.IGNORECASE,
 )
 OPENER_RE = re.compile(r"^(?:nothing|none)\b", re.IGNORECASE)
+# A pronoun and a negated be/do/have, optionally after "No,": "It isn't", "It's not", "That was
+# not", "This doesn't", "No, it isn't". Straight and curly apostrophes alike.
+CONCESSION_RE = re.compile(
+    r"^(?:no\b[\s,.;:!—-]*)?(?:it|that|this|these|those|they)"
+    r"(?:['’](?:s|re)\s+not|\s+(?:is|was|are|were|does|did|do|has|had|have)"
+    r"(?:n['’]t|\s+not))\b",
+    re.IGNORECASE,
+)
+ANY_QUESTION_RE = re.compile(r"\?[\"'’”)\]]*$")
+# The same pattern as cupcake_turn_scan.STOP_LOOP_OPENER_RE (selftest checks they match).
+STOP_LOOP_OPENER_RE = re.compile(
+    r"\A\s*(?:Stop hook feedback:|\[Your previous response had no visible output\b)"
+)
 INTERRUPTED = "[Request interrupted by user]"
 
 
@@ -78,16 +112,33 @@ def first_sentence(closing: str) -> str:
     return ""
 
 
-def negated_opener(prompt: str, closing: str) -> tuple[str, str] | None:
-    """(question, opener) when the closing message answers a what/how/why/which question that is not
-    about change or absence by opening with Nothing or None; else None."""
+def any_question(prompt: str) -> str:
+    """The first sentence of `prompt` that ends in a question mark, or ""."""
+    for s in _sentences(prompt or ""):
+        if ANY_QUESTION_RE.search(s):
+            return s
+    return ""
+
+
+def negated_opener(prompt: str, closing: str) -> tuple[str, str, str] | None:
+    """(kind, question, opener), or None.
+
+    "nonevent": the closing message answers a what/how/why/which question that is not about change
+    or absence by opening with Nothing or None.
+    "concession": the prompt holds a question and the closing message opens by conceding or
+    negating the point ("It isn't ...") instead of acting on it."""
+    if STOP_LOOP_OPENER_RE.match(prompt or ""):
+        return None
+    s = first_sentence(closing)
+    if CONCESSION_RE.match(s):
+        q = any_question(prompt)
+        return ("concession", q, s) if q else None
     q = question(prompt)
     if not q or asks_about_absence(q):
         return None
-    s = first_sentence(closing)
     if not OPENER_RE.match(s):
         return None
-    return q, s
+    return "nonevent", q, s
 
 
 def selftest() -> int:
@@ -105,8 +156,32 @@ def selftest() -> int:
         ("Stop hook feedback:\nThe user challenged a choice you made", "Nothing in the game changed.", False),
         ("Why is it slow?", "```\nnothing\n```\nThe cache was cold.", False),
         ("How does this affect me?", "- Nothing for your spells: they keep their picks.", True),
+        # The conceding opener: a challenge answered by conceding the point (module docstring).
+        ("How is that a valid reason?",
+         "It isn't a valid reason. Pushing `fix/tail-helper-through-variable` would carry the nine "
+         "`feat/live-state-fresh-check` commits with it.", True),
+        ("Why did you skip the tests?", "**That wasn't** a good call; the suite takes 40 s.", True),
+        ("Is that really a blocker?", "It’s not a blocker.", True),
+        ("You said it was done. Was it?", "No, it wasn't.", True),
+        ("Why did you push?", "That was not authorized.", True),
+        ("What changed?", "It didn't change anything in your kit.", True),
+        ("Does the guard cover this?", "This doesn't cover the rewrite.", True),
+        ("Fix the guard.", "It isn't wired yet; the policy now reads the signal.", False),
+        ("How is that a valid reason?",
+         "The nine commits on feat/live-state-fresh-check pass their tests; the push is in split 41.",
+         False),
+        ("How is that a valid reason?", "Itinerary isn't the point.", False),
+        ("Stop hook feedback:\nThe user challenged something you said ('How is that a valid reason?')",
+         "It isn't a valid reason.", False),
     ]
     bad = 0
+    try:
+        import cupcake_turn_scan
+        if cupcake_turn_scan.STOP_LOOP_OPENER_RE.pattern != STOP_LOOP_OPENER_RE.pattern:
+            bad += 1
+            print("FAIL STOP_LOOP_OPENER_RE differs from cupcake_turn_scan's")
+    except ImportError:
+        pass
     for prompt, closing, want in cases:
         got = negated_opener(prompt, closing) is not None
         if got != want:
@@ -118,7 +193,7 @@ def selftest() -> int:
 
 def stop_signal(hook) -> None:
     """The `last_assistant_negated_opener` signal, run by scripts/cupcake_stop_signal.py: the
-    NEGOPENER line for the closing prose run of a turn that ended on it, or nothing."""
+    NEGOPENER|kind=..|question=..|opener=.. line for the closing prose run of a turn that ended on it, or nothing."""
     turn = hook.closing_turn()
     if turn is None or not turn.text_runs:
         return
@@ -129,7 +204,7 @@ def stop_signal(hook) -> None:
     def field(s):
         return " ".join(s.replace("|", "/").split())[:200]
 
-    print("NEGOPENER|question={}|opener={}".format(field(found[0]), field(found[1])))
+    print("NEGOPENER|kind={}|question={}|opener={}".format(found[0], field(found[1]), field(found[2])))
 
 
 if __name__ == "__main__":
