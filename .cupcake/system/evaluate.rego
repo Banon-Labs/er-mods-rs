@@ -46,6 +46,7 @@ all_halts contains decision if some decision in data.cupcake.policies.claude.no_
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_deferred_offer.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_described_next_step.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_diagnosis_without_fix.halt
+all_halts contains decision if some decision in data.cupcake.policies.claude.no_done_with_pending_plan.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_explanation_instead_of_correction.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_filed_not_started.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_fix_claim_without_runtime_evidence.halt

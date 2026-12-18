@@ -359,6 +359,7 @@ portable	-	test-markdown-rule-signal.py	drives the signal script over transcript
 portable	-	cupcake_correction_first.py --selftest	classifier and turn cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
 portable	-	test-correction-first-signal.py	drives the Stop and UserPromptSubmit signal scripts over transcripts and hook events it writes to a temp dir, and scores the classifier on the committed corpus .cupcake/tests/corpus/correction_prompts.jsonl; source/text only (measured with an empty HOME, 2026-12-06)	policy
 portable	-	cupcake_filed_not_started.py --selftest	classifier cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
+portable	-	cupcake_done_with_pending_plan.py --selftest	classifier cases held in the script, and the signal wrapper on transcripts it writes to a temp dir; source/text only (--replay, which reads ~/.claude, is not run here)	policy
 portable	-	cupcake_negated_opener.py --selftest	classifier cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
 portable	-	cupcake_ready_ask_link.py --selftest	classifier and transcript cases held in the script; source/text only, no game image, no network	policy
 portable	-	cupcake_user_own_rule.py --selftest	classifier cases held in the script; source/text only, no game image, no network	policy
