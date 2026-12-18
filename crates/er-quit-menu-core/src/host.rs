@@ -59,10 +59,6 @@ pub struct QuitMenuHost {
     // --- loading-cover / autoload state (owner: product, genuinely shared) -------------
     /// The live `CS::ProfileSummary` pointer, or 0.
     pub system_quit_profile_summary_ptr: unsafe fn() -> usize,
-    /// The loaded character's save slot (collapsed form; 0 when unknown).
-    pub portrait_loaded_slot: fn() -> i32,
-    /// The loaded slot only when a real source names it; `None` otherwise.
-    pub portrait_loaded_slot_confirmed: fn() -> Option<i32>,
     /// The slot the loading-screen pipeline should target (selection-aware).
     pub portrait_target_slot: fn() -> i32,
     /// Rebuild the profile render table for a loading screen, if the state calls for it.
@@ -245,9 +241,6 @@ unsafe fn default_summary_ptr() -> usize {
 fn default_slot_zero() -> i32 {
     0
 }
-fn default_slot_none() -> Option<i32> {
-    None
-}
 unsafe fn default_build_table(_base: usize) -> bool {
     false
 }
@@ -407,8 +400,6 @@ impl QuitMenuHost {
             system_quit_env_save_dir: default_no_save_dir,
             normalize_save_bytes_to_active_steam_id: default_normalize,
             system_quit_profile_summary_ptr: default_summary_ptr,
-            portrait_loaded_slot: default_slot_zero,
-            portrait_loaded_slot_confirmed: default_slot_none,
             portrait_target_slot: default_slot_zero,
             maybe_build_profile_table_for_loading: default_build_table,
             force_profile_render_tick: default_render_tick,
@@ -486,14 +477,6 @@ pub(crate) fn normalize_save_bytes_to_active_steam_id(bytes: &mut [u8]) -> bool 
 #[allow(dead_code)]
 pub(crate) unsafe fn system_quit_profile_summary_ptr() -> usize {
     unsafe { (host().system_quit_profile_summary_ptr)() }
-}
-#[allow(dead_code)]
-pub(crate) fn portrait_loaded_slot() -> i32 {
-    (host().portrait_loaded_slot)()
-}
-#[allow(dead_code)]
-pub(crate) fn portrait_loaded_slot_confirmed() -> Option<i32> {
-    (host().portrait_loaded_slot_confirmed)()
 }
 #[allow(dead_code)]
 pub(crate) fn portrait_target_slot() -> i32 {
