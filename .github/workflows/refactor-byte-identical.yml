@@ -6,7 +6,9 @@ name: refactor-byte-identical
 # three PE fields are zeroed, which fourth string is masked, and why).
 #
 # SCOPE: only PRs that present themselves as a refactor or a move, i.e. a branch
-# name containing "refactor", or a PR title containing "move" or "refactor".
+# name containing "refactor", or a PR title with the word move/moves/moved/moving
+# or refactor/refactors/refactored/refactoring (a `refactor(...)` type counts;
+# "remove" or "movement" does not). scripts/pr-refactor-scope.sh does the match.
 # Both are author-chosen, so this gate is opt-in by construction: renaming the
 # branch or retitling the PR removes it. That is a deliberate property of what
 # was asked for, not an oversight -- treat a green run as "this refactor moved no
