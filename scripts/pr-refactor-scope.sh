@@ -3,7 +3,7 @@
 # (.github/workflows/refactor-byte-identical.yml).
 #
 # In scope when the branch name contains "refactor", or the PR title has the
-# WORD "move" or "refactor" -- matched case-insensitively.
+# word "move" or "refactor" -- matched case-insensitively.
 #
 # The title is matched by word, not by substring: it is split on every
 # character that is not a letter or digit, and a PR is in scope when one of the
