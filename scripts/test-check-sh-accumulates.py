@@ -35,6 +35,10 @@ What it checks
 9. the preamble's own lock, from both sides: a run carrying the re-entrancy marker still executes
    its steps, a run without one is still refused while the lock is held, and a push-mode run
    (`ER_CHECK_WAIT_LOCK=1`, set by the pre-push hook) waits for the holder and then runs.
+10. a step that fails while the box is starved (CPU pressure over the step's run, read from a
+   pressure file of the test's making) is run once more: passed if the retry passes, `FAILED` if the
+   retry fails on a quiet box, `INCONCLUSIVE` if it fails starved again; a failure on a quiet box is
+   `FAILED` at once, and without pressure evidence nothing is retried.
 
 Every fixture below runs against a lock file of this test's own making, never the machine-wide
 one. It is the same distinction the marker in check.sh draws -- these children are this run's
@@ -83,6 +87,7 @@ def run_fixture(
     head: str | None = None,
     env: "dict[str, str] | None" = None,
     lock_dir: "str | None" = None,
+    psi: "str | None" = None,
 ) -> "tuple[int, str]":
     """Run one synthetic suite under the real preamble, on a lock file of its own.
 
@@ -111,6 +116,12 @@ def run_fixture(
         path.chmod(0o755)
         fixture_env = dict(os.environ if env is None else env)
         fixture_env["XDG_RUNTIME_DIR"] = lock_dir if lock_dir is not None else td
+        # The preamble retries a failure that ran while the box was starved, judged by the CPU
+        # pressure file. Read from the real /proc/pressure/cpu, the cases above would change
+        # verdict with whatever else this machine is running, so every fixture gets a file of the
+        # test's making: one that does not exist (no evidence, nothing retried) unless a case
+        # hands in its own.
+        fixture_env["ER_CHECK_PSI_CPU"] = psi if psi is not None else str(Path(td) / "no-psi")
         # One window of scripts/starved_or_hung.py: a fixture starved under the suite's SCHED_IDLE
         # gets more; a hung or spinning one raises NoAnswer, a TimeoutExpired.
         proc = starved_or_hung.run(
@@ -130,6 +141,45 @@ PASSING = 'python3 -c "pass"'
 # must call that inconclusive rather than FAILED: the step reached no verdict.
 KILLED = 'python3 -c "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"'
 END = "\n_check_reached_end=1\n"
+
+# A step that plays a starved box without loading one. Each run appends one line to the `runs`
+# file beside it, and when told to starve it adds 10^12 us to the `some total` of the fake pressure
+# file named by ER_CHECK_PSI_CPU -- far past any threshold whatever the step's wall time.
+#   fail          starve, exit 1 (a failure that stays on a starved box)
+#   flaky         starve; exit 1 the first time, 0 after (fails only while starved)
+#   quiet-retry   starve and exit 1 the first time; exit 1 without starving after (a real
+#                 failure, retried because the first run was starved, then judged on a quiet box)
+#   quiet         exit 1 without starving (a real failure on a quiet box)
+#   busy          starve, burn half a CPU-second, exit 1 (a step that made the pressure itself)
+# Every mode but `busy` waits 0.3 s idle, so the step's own CPU stays far under a core.
+STARVE_PY = r'''
+import os, re, select, sys, time
+from pathlib import Path
+mode, here = sys.argv[1], Path(sys.argv[0]).parent
+runs = here / f"runs-{mode}"
+n = len(runs.read_text().splitlines()) if runs.exists() else 0
+runs.write_text("x\n" * (n + 1))
+if mode == "busy":
+    while time.process_time() < 0.5:
+        pass
+else:
+    select.select([], [], [], 0.3)
+if mode in ("fail", "flaky", "busy") or (mode == "quiet-retry" and n == 0):
+    psi = Path(os.environ["ER_CHECK_PSI_CPU"])
+    total = int(re.search(r"total=(\d+)", psi.read_text()).group(1)) + 10**12
+    psi.write_text(f"some avg10=95.00 avg60=95.00 avg300=95.00 total={total}\n"
+                   "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+raise SystemExit(0 if mode == "flaky" and n > 0 else 1)
+'''
+
+
+def starve_step(script: Path, mode: str) -> str:
+    return f'python3 "{script}" {mode}'
+
+
+def runs(script: Path, mode: str) -> int:
+    path = script.parent / f"runs-{mode}"
+    return len(path.read_text().splitlines()) if path.exists() else 0
 
 
 def marker_printed(out: str) -> bool:
@@ -262,6 +312,61 @@ def main() -> int:
         "non-vacuity: with the ERR trap removed the failure IS missed, so these cases are "
         "watching the trap rather than passing on their own",
     )
+
+    # 10: A failure on a starved box is retried and judged by the retry (pre-push 5a76b8a3: four
+    # policy steps `FAILED` on wall-clock bounds while a nice-1 job held every core). No real load:
+    # the pressure file is the test's own and the step moves its counter.
+    with tempfile.TemporaryDirectory() as sd:
+        script = Path(sd) / "starve.py"
+        script.write_text(STARVE_PY, encoding="utf-8")
+        psi = Path(sd) / "cpu"
+
+        def fresh_psi() -> str:
+            psi.write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=1000\n"
+                           "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n", encoding="utf-8")
+            return str(psi)
+
+        rc, out = run_fixture(f"{starve_step(script, 'flaky')}\n{MARKER}\n{END}", psi=fresh_psi())
+        check(runs(script, "flaky") == 2, "a failure on a starved box is run exactly once more")
+        check(rc == 0 and "FAILED        : 0" in out and "INCONCLUSIVE  : 0" in out,
+              "a step that failed only while starved and passes on retry is passed, not FAILED")
+        check(re.search(r"^PASSED ON RETRY.*\n  line \d+", out, re.M) is not None,
+              "the summary names the step that passed on retry")
+
+        rc, out = run_fixture(f"{starve_step(script, 'fail')}\n{MARKER}\n{END}", psi=fresh_psi())
+        check(runs(script, "fail") == 2, "a step starved twice is run twice, not more")
+        check("INCONCLUSIVE  : 1" in out and "FAILED        : 0" in out,
+              "a failure on a box starved on both runs is INCONCLUSIVE, not FAILED")
+        check(rc != 0, "...and it is not a pass: the suite still exits non-zero")
+        check("both times on a starved box" in out, "the summary says why it has no verdict")
+
+        rc, out = run_fixture(f"{starve_step(script, 'quiet-retry')}\n{MARKER}\n{END}",
+                              psi=fresh_psi())
+        check(runs(script, "quiet-retry") == 2 and "FAILED        : 1" in out and rc != 0,
+              "a starved failure that fails again on a quiet box is FAILED")
+
+        rc, out = run_fixture(f"{starve_step(script, 'quiet')}\n{MARKER}\n{END}", psi=fresh_psi())
+        check(runs(script, "quiet") == 1 and "FAILED        : 1" in out and rc != 0,
+              "a failure on a quiet box is FAILED at once and never retried")
+
+        # Non-vacuity: the same starved failure with no readable pressure file is `FAILED`, so the
+        # cases above are measuring the pressure evidence, not a blanket retry.
+        rc, out = run_fixture(f"{starve_step(script, 'flaky')}\n{MARKER}\n{END}",
+                              psi=str(Path(sd) / "absent"))
+        check(runs(script, "flaky") == 3 and "FAILED        : 1" in out,
+              "non-vacuity: with no pressure evidence the same failure is FAILED, not retried")
+
+        # A step that holds CPU while the pressure is high made the pressure itself: its failure
+        # is `FAILED`, not retried. The threshold is lowered to one millicore so the half
+        # CPU-second it burns is over it however slowly this box runs it.
+        rc, out = run_fixture(f"{starve_step(script, 'busy')}\n{MARKER}\n{END}", psi=fresh_psi(),
+                              env=dict(os.environ, ER_CHECK_STARVED_MILLICORES="1"))
+        check(runs(script, "busy") == 1 and "FAILED        : 1" in out,
+              "a failing step that got the CPU it wanted is FAILED, high pressure or not")
+
+        rc, out = run_fixture(f"{KILLED}\n{MARKER}\n{END}", psi=fresh_psi())
+        check("INCONCLUSIVE  : 1" in out and "running it once more" not in out,
+              "a killed step is INCONCLUSIVE as before and never retried")
 
     # 9: The lock must not refuse this suite's own steps. The preamble takes a flock so two runs
     # cannot corrupt each other's verdict -- and this gate re-enters that preamble ten times while
