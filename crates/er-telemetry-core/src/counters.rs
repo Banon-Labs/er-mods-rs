@@ -364,7 +364,6 @@ pub static SYSTEM_QUIT_SAVE_GATE_DIAG_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_ORACLE_TICK: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_ORACLE_STABLE_FRAMES: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_ORACLE_MAX_STABLE_FRAMES: AtomicUsize = AtomicUsize::new(0);
-pub static SWITCH_ORACLE_TRACKED_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static SWITCH_ORACLE_MMS_STEP: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static RELOAD_DRAIN_B80_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_STABLE_PROOF_EPOCH: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -402,12 +401,9 @@ pub static SWITCH_WORLDRES_REBUILD_TRIED: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_WORLDRES_REBUILD_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_TITLE_OWNER_SEEN_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_AUTOLOAD_HANDOFF_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_QUICKLOAD_LS10_REARM_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_QUICKLOAD_LS11_CLEAR_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_MMS4B8_HOLD_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_MMS18_NEXT_HOLD_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_MMS18_TIMER_HOLD_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_QUICKLOAD_MMS244_HOLD_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_LAST_TITLE_OWNER: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_LAST_DIALOG: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_LAST_BOUND: AtomicUsize = AtomicUsize::new(0);
@@ -417,8 +413,6 @@ pub static SYSTEM_QUIT_TOP_HIDE_TOP_WINDOW: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_TOP_HIDE_PROFILE_WINDOW: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_TOP_HIDE_LIST: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_TOP_HIDE_TOP_MENU_ID: AtomicUsize = AtomicUsize::new(usize::MAX);
-pub static SYSTEM_QUIT_TOP_HIDE_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_TOP_RESTORE_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_DUPLICATE_LAST_COUNT_BEFORE: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_DUPLICATE_LAST_COUNT_AFTER: AtomicUsize = AtomicUsize::new(0);
 pub static C30_WRITER_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -431,7 +425,6 @@ pub static TITLE_PAB_INFORMATION_VISUAL_BUILDS: AtomicUsize = AtomicUsize::new(0
 pub static TITLE_CUSTOM_COVER_PROFILE_SOURCE_SAMPLE_CALLS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_CUSTOM_COVER_PROFILE_SELECT_BUILDS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_CUSTOM_COVER_BLACK_BUILDS: AtomicUsize = AtomicUsize::new(0);
-pub static TITLE_CUSTOM_COVER_RUN_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_CUSTOM_COVER_RUN_RECURSION: AtomicUsize = AtomicUsize::new(0);
 pub static PAB_RUN_POST_CALLS: AtomicUsize = AtomicUsize::new(0);
 // Loading-screen observer install state, per observer: 0 = not attempted yet, 1 = installed,
@@ -609,8 +602,6 @@ pub static TITLE_PRESS_START_GFX_FORCE_FALSE_CALLS: AtomicUsize = AtomicUsize::n
 pub static TITLE_PROFILE_FACE_BIND_HITS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_PROFILE_FACE_LAST_PROXY: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_PROFILE_FACE_LAST_VALUE: AtomicUsize = AtomicUsize::new(0);
-pub static ER_TPF_COVER_REGISTER_ATTEMPTED: AtomicUsize = AtomicUsize::new(0);
-pub static ER_TPF_COVER_TARGET_REWRITE_FIRED: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_CAM_APPLY_CALLS: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_CAM_LATCHED_MASK: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_CAM_LAST_MATRIX_OK: AtomicUsize = AtomicUsize::new(0);
@@ -646,7 +637,6 @@ pub static LOADED_PEAK_SEEN_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static LOADED_PEAK_LEVEL: AtomicUsize = AtomicUsize::new(0);
 pub static LOADED_PEAK_C30: AtomicI32 = AtomicI32::new(0);
 pub static LOADED_PEAK_NAME_LEN: AtomicUsize = AtomicUsize::new(0);
-pub static MSGBOX_STALL_JOB: AtomicUsize = AtomicUsize::new(0);
 /// `MSGBOX_BUILDER_LOG` (== `oracle_msgbox_total_builds`) sampled at the instant a System->Quit
 /// ->Load-Character switch arms, so a reload can be scored on its own `CS::MessageBoxDialog`
 /// builds instead of the process-lifetime total. `usize::MAX` == no switch has armed yet.
@@ -654,7 +644,6 @@ pub static MSGBOX_STALL_JOB: AtomicUsize = AtomicUsize::new(0);
 /// reload is `delta == 0`.
 pub static MSGBOX_BUILDS_AT_SWITCH_ARM: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static AUTO_ACCEPT_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static AUTO_ACCEPT_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static IN_WORLD_REACHED: AtomicUsize = AtomicUsize::new(0);
 pub static BOOT_VIEW_EPOCH_WORLD_LIVE: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Consecutive frames the reloaded world has been genuinely live (play_time advancing). Once high enough,
@@ -717,8 +706,6 @@ pub static BOOT_VIEW_COMPOSITE_FIRST_MS: AtomicUsize = AtomicUsize::new(0);
 pub static POLICY_TOS_TITLE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static POLICY_TOS_TITLE_SUPPRESSED_BUILDS: AtomicUsize = AtomicUsize::new(0);
 pub static SERVER_STATUS_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static AUTO_ACCEPT_VT_LAST: AtomicUsize = AtomicUsize::new(0);
-pub static AUTO_ACCEPT_VT_LOG: AtomicUsize = AtomicUsize::new(0);
 pub static SCENE_OBJ_PROXY_CTOR_ORIG: AtomicUsize = AtomicUsize::new(0);
 pub static LATCHED_MENU_WINDOW: AtomicUsize = AtomicUsize::new(0);
 pub static MENU_WINDOW_LATCH_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -1021,7 +1008,6 @@ pub static GX_CMD_ARENA_MIN_REMAINING: AtomicUsize = AtomicUsize::new(usize::MAX
 pub static GX_CMD_ARENA_SWITCH_MIN_REMAINING: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static PROFILE_SPARE_ORPHAN: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_SPARE_ORPHANS_DELETED: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_MENU_WINDOW_JOB_RUN_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_MENU_WINDOW_JOB_RUN_LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_INGAME_TOP_WINDOW: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_OPTION_SETTING_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -1076,11 +1062,6 @@ pub static SYSTEM_QUIT_REQUEST_LOAD_SLOT_ALLOW_COUNT: AtomicUsize = AtomicUsize:
 pub static SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_CONFIRMED_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_ADDR: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_DESERIALIZE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_LOOKUP_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_FINALIZE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// ProfileLoadDialog activations, both kinds summed: save-file browse/pick steps plus character-slot
 /// arms. Do not read this as a load count -- it is per browse step and per slot arm, so
 /// `activations / 2` matches the load count only in a session that never navigated a directory. The
@@ -1093,15 +1074,6 @@ pub static SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_SLOT_COUNT: AtomicUsize = AtomicUsi
 pub static SYSTEM_QUIT_PROFILE_LOAD_CONFIRMED_BLOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_CONFIRMED_ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_BLOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_BLOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_DESERIALIZE_SKIP_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_DESERIALIZE_ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_DESERIALIZE_RESET_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_LOOKUP_EMPTY_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_LOOKUP_ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_FINALIZE_SKIP_COUNT: AtomicUsize = AtomicUsize::new(0);
-pub static SYSTEM_QUIT_GAITEM_FINALIZE_ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_LAST_JOB: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_LAST_LIST: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_CONTINUE_CONFIRM_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -1175,9 +1147,7 @@ pub static TITLE_SETSTATE_PLAY_GAME_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// This epoch's baseline for [`TITLE_SETSTATE_PLAY_GAME_COUNT`].
 pub static BOOT_VIEW_PLAY_GAME_BASELINE: AtomicUsize = AtomicUsize::new(0);
-pub static SYNTHETIC_OUTER_PTR: AtomicUsize = AtomicUsize::new(0);
 pub static ASSERT_LOG_LINES_WRITTEN: AtomicUsize = AtomicUsize::new(0);
-pub static RENDER_FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static AV_LOG_LINES_WRITTEN: AtomicUsize = AtomicUsize::new(0);
 /// Nested VEH entries the crash logger's re-entrancy latch refused.
 ///
@@ -1383,7 +1353,6 @@ pub static TITLE_NATIVE_READY_PREDICATE_LAST_RET: AtomicUsize = AtomicUsize::new
 pub static TFC_CONTINUE_FIRED: AtomicUsize = AtomicUsize::new(0);
 pub static TFC_FORCED_CONTINUE_HANDOFF_MS: AtomicU64 = AtomicU64::new(0);
 pub static OWN_LOAD_FORCED_CONTINUE_HANDOFF_MS: AtomicU64 = AtomicU64::new(0);
-pub static TFC_DRAIN_DIALOG: AtomicUsize = AtomicUsize::new(0);
 pub static TFC_AUTO_MENU_OPENED: AtomicUsize = AtomicUsize::new(0);
 pub static TFC_LOAD_VEC_WAIT_TICKS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_UPDATE_ORIG: AtomicUsize = AtomicUsize::new(0);
@@ -1558,8 +1527,6 @@ pub static NATIVE_OVERLAY_FRAMES: AtomicUsize = AtomicUsize::new(0);
 pub static NATIVE_OVERLAY_STAGE: AtomicUsize = AtomicUsize::new(0);
 pub static LAST_LOADSCREEN_HITS: AtomicUsize = AtomicUsize::new(0);
 pub static LOADSCREEN_GRACE: AtomicUsize = AtomicUsize::new(0);
-pub static NATIVE_PROFILE_READ_PHASE: AtomicUsize = AtomicUsize::new(0);
-pub static NATIVE_PROFILE_READ_LAST_POLL_STATUS: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static LOADLIST_INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 // ---- migrated group: menu_trace_hooks, window_reconfig_observer, startup_modals_menu_cover, save_picker_menu, loading_cover_save_slot, system_quit_repro_guards, system_quit_hooks, profile_rows_system_quit_menu, title_scaleform_msgbox, stats_loading_text, lookat_bone_hooks, system_quit_dialog_handlers, effects, input_blocker, hooks, task_registration (107 counters) ----
@@ -1697,7 +1664,6 @@ pub static PROFILE_STATS_PREVIEW_ROW_CURSOR: AtomicUsize = AtomicUsize::new(0);
 pub static TESTNET_FF_FIRED_EPOCH: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static OPTIONSETTING_ROW_LAST_LOG_KEY: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static OPTIONSETTING_LAST_ACTIVE_TAB: AtomicUsize = AtomicUsize::new(usize::MAX);
-pub static SEAMLESS_TOS_SKIP_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static OPTIONS_02_040_QUIT6_RUNTIME_SERVES: AtomicUsize = AtomicUsize::new(0);
 pub static OPTIONS_02_040_QUIT6_RUNTIME_FAILURES: AtomicUsize = AtomicUsize::new(0);
 pub static STATS_TEXT_SCREEN_VERSION: AtomicUsize = AtomicUsize::new(0);
@@ -1712,7 +1678,6 @@ pub static STATS_TEXT_BUILT: AtomicUsize = AtomicUsize::new(0);
 pub static STATS_RECORD_NOT_A_CHARACTER: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_OFFSCREEN_SETTLE_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static MODEL_WAS_LIVE: AtomicUsize = AtomicUsize::new(0);
-pub static RETURN_DESKTOP_CONTROLLER_DIAG: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 mod pab_advance_log_bound_tests {
