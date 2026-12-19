@@ -870,11 +870,73 @@ def prune(ctx: Context, entries: list[Entry], *, dry_run: bool = False) -> list[
 
 # --- after a merge ---------------------------------------------------------------------------------
 
+LOCAL_MAIN = "main"
+
+
+def fast_forward_main(repo: str, *, dry_run: bool = False) -> tuple[bool, str]:
+    """Bring the local `main` branch up to origin/main, by fast-forward only. Returns (ok, line).
+
+    User words: "you have told me to review a lot of work but your agent isn't using it because
+    you never pull main". Merges land on GitHub and origin/main moves on every fetch, but nothing
+    moved the local `main` ref, so a worktree branched from it, or the main checkout itself, read
+    code from before the merges.
+
+    It never forces and never resets. When no worktree has `main` checked out, the ref moves with
+    `git fetch . refs/remotes/origin/main:refs/heads/main`, which git itself refuses unless it is a
+    fast-forward and refuses for a branch checked out anywhere. When a worktree has it checked out,
+    that tree moves with `git merge --ff-only` only when `git status --porcelain` reports nothing,
+    untracked files included. Diverged, dirty, or a failed git call: nothing changes, ok is False,
+    and the line says why. A local `main` that already contains origin/main is left alone, ok."""
+    main = main_checkout(repo)
+    remote = git(main, "rev-parse", "--verify", "--quiet", BASE_REF).stdout.strip()
+    if not remote:
+        return False, f"local {LOCAL_MAIN} not fast-forwarded: {BASE_REF} does not exist"
+    local = git(main, "rev-parse", "--verify", "--quiet", f"refs/heads/{LOCAL_MAIN}").stdout.strip()
+    if not local:
+        return True, f"local {LOCAL_MAIN}: no such branch here; nothing to fast-forward"
+    if local == remote:
+        return True, f"local {LOCAL_MAIN} is at origin/main ({remote[:12]})"
+    if is_ancestor(main, remote, local):
+        return True, f"local {LOCAL_MAIN} ({local[:12]}) already contains origin/main ({remote[:12]}); left alone"
+    if not is_ancestor(main, local, remote):
+        return False, (f"local {LOCAL_MAIN} not fast-forwarded: it ({local[:12]}) and origin/main "
+                       f"({remote[:12]}) have diverged; nothing was changed")
+    holder = next((r.path for r in parse_porcelain(git(main, "worktree", "list", "--porcelain").stdout)
+                   if r.branch == LOCAL_MAIN), None)
+    move = f"{local[:12]} -> {remote[:12]}"
+    if holder is None:
+        if dry_run:
+            return True, f"local {LOCAL_MAIN} would fast-forward {move} (ref only, not checked out)"
+        r = git(main, "fetch", "--quiet", ".", f"{BASE_REF}:refs/heads/{LOCAL_MAIN}")
+        if r.returncode != 0:
+            return False, (f"local {LOCAL_MAIN} not fast-forwarded: git fetch . refused: "
+                           f"{(r.stderr or r.stdout).strip()[:200]}")
+        return True, f"local {LOCAL_MAIN} fast-forwarded {move} (ref only, not checked out)"
+    st = git(holder, "status", "--porcelain")
+    if st.returncode != 0:
+        return False, (f"local {LOCAL_MAIN} not fast-forwarded: git status failed in {holder}: "
+                       f"{st.stderr.strip()[:200]}")
+    dirty = [ln for ln in st.stdout.splitlines() if ln.strip()]
+    if dirty:
+        return False, (f"local {LOCAL_MAIN} not fast-forwarded: it is checked out in {holder}, which "
+                       f"has {len(dirty)} uncommitted or untracked path(s) (first: {dirty[0][3:]}); "
+                       "commit or remove them, then run `git merge --ff-only origin/main` there")
+    if dry_run:
+        return True, f"local {LOCAL_MAIN} would fast-forward {move} in {holder}"
+    r = git(holder, "merge", "--ff-only", "--quiet", BASE_REF)
+    if r.returncode != 0:
+        return False, (f"local {LOCAL_MAIN} not fast-forwarded: git merge --ff-only refused in {holder}: "
+                       f"{(r.stderr or r.stdout).strip()[:200]}")
+    return True, f"local {LOCAL_MAIN} fast-forwarded {move} in {holder}"
+
+
 def after_merge(repo: str, pr: int, *, dry_run: bool = False, pr_info: dict | None = None,
                 fetch: bool = True) -> tuple[int, list[str]]:
     """Remove the worktree(s) of a merged PR's head branch, under the same refusals as --prune
-    except the 24 h rule. Returns (exit code, lines to print): 0 removed or nothing to remove,
-    1 something was kept for review, 2 the PR is not merged or cannot be read."""
+    except the 24 h rule, and fast-forward the local `main` to origin/main (`fast_forward_main`).
+    Returns (exit code, lines to print): 0 removed or nothing to remove and main is current,
+    1 something was kept for review, 2 the PR is not merged or cannot be read, 3 nothing was kept
+    but the local `main` could not be fast-forwarded."""
     lines: list[str] = []
     main = main_checkout(repo)
     if pr_info is None:
@@ -891,13 +953,16 @@ def after_merge(repo: str, pr: int, *, dry_run: bool = False, pr_info: dict | No
     branch = pr_info.get("headRefName") or ""
     ctx, warnings = build_context(repo, fetch=fetch, prs=[{**pr_info, "number": pr}])
     lines += [f"warning: {w}" for w in warnings]
+    # Before the removals: `git branch -d` judges "fully merged" against the main checkout's `HEAD`.
+    main_ok, main_line = fast_forward_main(repo, dry_run=dry_run)
+    lines.append(main_line)
     regs = [r for r in parse_porcelain(git(main, "worktree", "list", "--porcelain").stdout)
             if r.branch == branch and r.path != ctx.main]
     if not regs:
         lines.append(f"PR #{pr} ({branch}): no worktree holds the branch")
         if git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0 and not dry_run:
             lines.append(delete_branch(ctx, branch, ""))
-        return 0, lines
+        return (0 if main_ok else 3), lines
     code = 0
     for reg in regs:
         e = Entry(path=reg.path, branch=reg.branch, head=reg.head)
@@ -907,6 +972,8 @@ def after_merge(repo: str, pr: int, *, dry_run: bool = False, pr_info: dict | No
         else:
             code = 1
             lines.append(f"PR #{pr}: {res.path} {res.detail}")
+    if code == 0 and not main_ok:
+        code = 3
     return code, lines
 
 
@@ -1005,6 +1072,103 @@ def spawn_refresh(repo: str, common: Path) -> None:
 
 
 # --- selftest --------------------------------------------------------------------------------------
+
+def selftest_fast_forward_main(check) -> None:
+    """The local `main` after a merge: moved when behind, left alone when dirty or diverged."""
+    with tempfile.TemporaryDirectory(prefix="worktree-ledger-ffmain-") as tmp:
+        t = Path(tmp)
+        env_id = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main",
+                  "-c", "commit.gpgsign=false"]
+
+        def g(cwd: Path, *args: str) -> str:
+            r = run(["git", *env_id, "-C", str(cwd), *args])
+            if r.returncode != 0:
+                raise SystemExit(f"selftest setup: git {' '.join(args)} failed: {r.stderr}")
+            return r.stdout.strip()
+
+        origin = t / "origin.git"
+        run(["git", *env_id, "init", "-q", "--bare", str(origin)])
+        github = t / "github"  # stands in for merges landing on GitHub
+        run(["git", *env_id, "clone", "-q", str(origin), str(github)])
+        (github / "a.txt").write_text("a\n")
+        g(github, "add", "a.txt")
+        g(github, "commit", "-q", "-m", "base")
+        g(github, "push", "-q", "origin", "HEAD:main")
+        local = t / "local"
+        run(["git", *env_id, "clone", "-q", str(origin), str(local)])
+        n = [0]
+
+        def land() -> str:
+            """A merge lands on origin, and the local clone fetches it (as after_merge does)."""
+            n[0] += 1
+            (github / f"m{n[0]}.txt").write_text(f"{n[0]}\n")
+            g(github, "add", f"m{n[0]}.txt")
+            g(github, "commit", "-q", "-m", f"merge {n[0]}")
+            g(github, "push", "-q", "origin", "HEAD:main")
+            g(local, "fetch", "-q", "origin", "main")
+            return g(github, "rev-parse", "HEAD")
+
+        def ref() -> str:
+            return g(local, "rev-parse", "refs/heads/main")
+
+        # Behind, checked out in the main checkout, clean: the tree and the ref move.
+        tip = land()
+        ok, line = fast_forward_main(str(local))
+        check(ok and ref() == tip and g(local, "rev-parse", "HEAD") == tip
+              and (local / f"m{n[0]}.txt").is_file(),
+              f"ff-main: checked-out clean main fast-forwards, tree included ({line})")
+        ok, line = fast_forward_main(str(local))
+        check(ok and "is at origin/main" in line, f"ff-main: a current main is left as is ({line})")
+
+        # Behind, not checked out anywhere: only the ref moves, the checkout stays where it is.
+        g(local, "switch", "-q", "-c", "feat/elsewhere")
+        tip = land()
+        ok, line = fast_forward_main(str(local))
+        check(ok and ref() == tip and g(local, "branch", "--show-current") == "feat/elsewhere"
+              and not (local / f"m{n[0]}.txt").exists() and "ref only" in line,
+              f"ff-main: main not checked out -> ref updated, no working tree touched ({line})")
+
+        # Checked out and dirty: nothing changes, and the line says why.
+        g(local, "switch", "-q", "main")
+        before = land()
+        before_local = ref()
+        (local / "a.txt").write_text("edited\n")
+        ok, line = fast_forward_main(str(local))
+        check(not ok and ref() == before_local and before_local != before
+              and (local / "a.txt").read_text() == "edited\n" and "uncommitted" in line and str(local) in line,
+              f"ff-main: dirty checked-out main is left alone with a message ({line})")
+        (local / "a.txt").write_text("a\n")
+        (local / "scratch.txt").write_text("x\n")
+        ok, line = fast_forward_main(str(local))
+        check(not ok and ref() == before_local and "scratch.txt" in line,
+              f"ff-main: an untracked file counts as dirty ({line})")
+        os.remove(local / "scratch.txt")
+
+        # Diverged: a local commit on main that origin lacks. Nothing changes; after_merge exits 3.
+        (local / "l.txt").write_text("l\n")
+        g(local, "add", "l.txt")
+        g(local, "commit", "-q", "-m", "local-only")
+        mine = ref()
+        ok, line = fast_forward_main(str(local))
+        check(not ok and ref() == mine and "diverged" in line,
+              f"ff-main: diverged main is left alone with a message ({line})")
+        g(local, "switch", "-q", "feat/elsewhere")
+        ok, line = fast_forward_main(str(local))
+        check(not ok and ref() == mine and "diverged" in line,
+              f"ff-main: diverged main not checked out is left alone too ({line})")
+        code, lines = after_merge(str(local), 30, pr_info={"state": "MERGED", "headRefName": "feat/gone",
+                                                            "headRefOid": before}, fetch=False)
+        check(code == 3 and ref() == mine and any("diverged" in ln for ln in lines),
+              f"ff-main: after_merge exits 3 when main cannot fast-forward ({lines})")
+
+        # after_merge moves a main that is merely behind, and exits 0.
+        g(local, "branch", "-f", "main", before_local)
+        tip = land()
+        code, lines = after_merge(str(local), 31, pr_info={"state": "MERGED", "headRefName": "feat/gone",
+                                                            "headRefOid": tip}, fetch=False)
+        check(code == 0 and ref() == tip and any("fast-forwarded" in ln for ln in lines),
+              f"ff-main: after_merge fast-forwards a behind main and exits 0 ({lines})")
+
 
 def selftest() -> int:
     failures: list[str] = []
@@ -1281,6 +1445,7 @@ def selftest() -> int:
               and not lock_is_stale(f"claude agent a (pid {os.getpid()} start {proc_start_ticks(os.getpid())})"),
               "stale lock detection")
 
+    selftest_fast_forward_main(check)
     print(f"{'FAIL' if failures else 'PASS'}: worktree-ledger selftest, {len(failures)} failure(s)")
     return 1 if failures else 0
 

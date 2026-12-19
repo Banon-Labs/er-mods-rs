@@ -17,8 +17,17 @@ cannot go is kept, and the reason is printed. The lock the Agent tool puts on an
 worktree` agent's tree names the main session's pid and lasts as long as that session; it does not
 count as live once the agent has finished (worktree-ledger.py's `agent_lock_finished`).
 
-Exit 0: removed, or no worktree held the branch. Exit 1: a worktree was kept; finish, push or
-delete what it holds. Exit 2: the PR is not merged or could not be read.
+It also brings the local `main` up to origin/main, by fast-forward only (worktree-ledger.py's
+`fast_forward_main`; user words: "you have told me to review a lot of work but your agent isn't
+using it because you never pull main"). Not checked out anywhere, only the ref moves (`git fetch .
+refs/remotes/origin/main:refs/heads/main`, which git refuses unless it fast-forwards); checked out
+in a worktree, that tree moves with `git merge --ff-only` only when `git status --porcelain` is
+empty. A dirty tree or a diverged `main` is left as it is, and the output says why. It never forces
+and never resets.
+
+Exit 0: removed, or no worktree held the branch, and local main is current. Exit 1: a worktree was
+kept; finish, push or delete what it holds. Exit 2: the PR is not merged or could not be read.
+Exit 3: nothing was kept, but local main could not be fast-forwarded (dirty or diverged).
 
 The Stop guard `.cupcake/policies/claude/merged_pr_worktree.rego` (`ER-EFFECTS-MERGED-PR-WORKTREE`)
 halts a turn that merged a PR, or says one merged, while that PR's worktree still exists and this
