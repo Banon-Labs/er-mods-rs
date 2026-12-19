@@ -746,6 +746,13 @@ beside the repo. So:
   `gh pr merge <N> --merge && python3 scripts/after-merge-cleanup.py <N>`. The cleanup removes every
   worktree holding the PR's head branch under the ledger's refusals (all but the 24 h idle window) and
   prints what it kept and why.
+- The same cleanup fast-forwards the local `main` to origin/main (user: "you have told me to review
+  a lot of work but your agent isn't using it because you never pull main"), so later worktrees
+  branch from merged code. Not checked out anywhere, only the ref moves; checked out, that tree
+  moves with `git merge --ff-only` only when `git status --porcelain` is empty. It never forces or
+  resets: a dirty tree or a diverged `main` is left alone, the output says why, and the cleanup
+  exits 3 (`merge-when-ready.py` exits 7). Code: `fast_forward_main` in
+  `scripts/worktree-ledger.py`, tested by its `--selftest`.
 - Waiting for PRs to become mergeable goes through
   `python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo <owner>/<name>]`, run with
   `run_in_background` (`--selftest` fakes gh). It merges each PR with `gh pr merge <N> --merge`

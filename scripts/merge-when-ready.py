@@ -27,6 +27,8 @@ later:
     4  a check failed or was cancelled
     5  `gh pr merge` refused
     6  every PR is merged or closed, but a cleanup kept a worktree (its output says why)
+    7  every PR is merged or closed and no worktree was kept, but the cleanup could not
+       fast-forward the local `main` to origin/main (dirty or diverged; its output says why)
 
 The last line it prints names the PR and the reason. A hand-written `while`/`until` loop around
 `gh pr merge` printed "merge refused, retrying" for hours on a PR in conflict with main and never
@@ -54,6 +56,9 @@ EXIT_CONFLICT = 3
 EXIT_RED = 4
 EXIT_REFUSED = 5
 EXIT_CLEANUP_KEPT = 6
+EXIT_MAIN_STALE = 7
+#: after-merge-cleanup.py's exit when it removed what it should but left local main behind.
+CLEANUP_MAIN_STALE = 3
 
 MAX_READ_FAILURES = 5
 GREEN_BUCKETS = {"pass", "skipping"}
@@ -85,6 +90,7 @@ class Merger:
     failures: dict[int, int] = field(init=False, default_factory=dict)
     last_note: dict[int, str] = field(init=False, default_factory=dict)
     cleanup_kept: list[int] = field(init=False, default_factory=list)
+    main_stale: list[int] = field(init=False, default_factory=list)
     repo_has_ci: bool | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
@@ -120,7 +126,10 @@ class Merger:
         rc, so, se = self.run(argv)
         for line in (so + se).splitlines():
             self.out(f"  {line}")
-        if rc != 0:
+        if rc == CLEANUP_MAIN_STALE:
+            self.main_stale.append(pr)
+            self.out(f"PR #{pr}: after-merge-cleanup could not fast-forward local main (exit {rc})")
+        elif rc != 0:
             self.cleanup_kept.append(pr)
             self.out(f"PR #{pr}: after-merge-cleanup exited {rc}")
 
@@ -244,6 +253,10 @@ class Merger:
             self.out("DONE every PR is merged or closed; after-merge-cleanup kept a worktree for "
                      + ", ".join(f"#{p}" for p in self.cleanup_kept))
             return EXIT_CLEANUP_KEPT
+        if self.main_stale:
+            self.out("DONE every PR is merged or closed; local main was not fast-forwarded after "
+                     + ", ".join(f"#{p}" for p in self.main_stale) + " (the cleanup output above says why)")
+            return EXIT_MAIN_STALE
         self.out("DONE every PR is merged or closed")
         return EXIT_OK
 
@@ -422,6 +435,12 @@ def selftest() -> int:
     rc, lines, _ = _run(fake, [20])
     check("kept worktree exits 6", rc == EXIT_CLEANUP_KEPT and "#20" in lines[-1], (rc, lines))
 
+    # A cleanup that removed its worktree but could not fast-forward local main: exit 7, not 6.
+    fake = FakeGh({28: [_open()]}, {28: [GREEN]}, cleanup_rc=CLEANUP_MAIN_STALE)
+    rc, lines, _ = _run(fake, [28])
+    check("stale local main exits 7", rc == EXIT_MAIN_STALE and "#28" in lines[-1]
+          and "local main was not fast-forwarded" in lines[-1], (rc, lines))
+
     # gh failing every read stops after MAX_READ_FAILURES rounds instead of looping.
     def broken(argv):
         return 1, "", "error connecting to api.github.com"
@@ -486,7 +505,6 @@ def selftest() -> int:
     # PR numbers parse with a leading '#'.
     check("parse '#5'", parse_pr("#5") == 5, parse_pr("#5"))
 
-    print(f"\n{'PASS' if not failures else 'FAIL'}: {len(failures)} failure(s)")
     # The incident: a cupcake-config pull request merged, and the cleanup read its number as a
     # pull request of this repository, a different branch. With --repo naming another repository
     # and no --checkout, no cleanup runs and the exit says a worktree may be left.
@@ -510,6 +528,7 @@ def selftest() -> int:
     check("unreadable origin runs no cleanup", rc == EXIT_CLEANUP_KEPT and not cleanups(fake),
           (rc, fake.calls))
 
+    print(f"\n{'PASS' if not failures else 'FAIL'}: {len(failures)} failure(s)")
     return 0 if not failures else 1
 
 
