@@ -23,9 +23,12 @@ below.
 Without `--pid`, the push followed is the one writing `--log`: the process holding the log open
 for writing (scripts/kitty-tail-task.py's `writers`, over `/proc/<pid>/fd`), or, when that is the
 task's wrapping shell, the `git ... push` in its process tree (a writer with none is followed
-itself). Only when no writer is found does
-it fall back to the newest `git ... push` this user owns, and it prints that it did (raw `pgrep`
-is guard-denied here). The window runs `tail --pid`, so it follows the
+itself). It never picks a push by recency: with several pushes running, the newest one is some
+other log's. A log no live process writes is a push that has ended, and the window shows it whole
+and closes. A `--log` that does not exist is refused: a wrong path has no writer either, and it
+used to be resolved to the newest push (four logs passed from zsh as `$T/$1.output`, where `$1`
+held "<task id> <label>" because zsh does not split `$p`, all got the fourth push's pid). The
+window runs `tail --pid`, so it follows the
 log exactly as long as that process lives -- the end of the push is the event, not a timer. It
 then prints `PUSH SUCCEEDED` or `PUSH FAILED` from git's own output, waits the 5 seconds the user
 asked for so the verdict can be read, and exits, which closes the window (and a tab with it).
@@ -81,7 +84,8 @@ def is_git_push(pid: int, proc: Path = Path("/proc")) -> bool:
 
 
 def newest_push_pid() -> int | None:
-    """The most recently started `git ... push` process this user owns, or None."""
+    """The most recently started `git ... push` process this user owns, or None. Only the selftest
+    uses it, to show its concurrent pushes would catch a lookup that picked by recency."""
     uid = os.getuid()
     best: tuple[int, int] | None = None
     for entry in Path("/proc").iterdir():
@@ -135,11 +139,15 @@ def push_in_tree(writer: int, proc: Path = Path("/proc")) -> int | None:
 
 
 def push_pid_for_log(log: Path, wait: float | None = None) -> tuple[int | None, str]:
-    """The git push writing `log`, and how it was found. Two pushes can run at once, and the
+    """The git push writing `log`, and how it was found. Several pushes can run at once, and the
     newest one is not necessarily this log's (measured: logs bv25z7362 and bgllvby3m, written by
     pushes 704618 and 705071, both got 705071). A writer with no git push in its tree is followed
-    itself. The newest push is only the fallback for a log no live process holds open, and the
-    second value says so."""
+    itself. A log nobody writes gives None: its push has ended. A log that does not exist is
+    refused (SystemExit): nothing writes it, so any pid chosen for it would be a guess."""
+    if not log.exists():
+        raise SystemExit(f"--log {str(log)!r} does not exist, so no process writes it; pass the push "
+                         f"task's output file exactly (a space in the path is a sign the shell did "
+                         f"not split a variable)")
     tt = _tail_task()
     found = tt.wait_for_writers(str(log)) if wait is None else tt.wait_for_writers(str(log), wait)
     for writer in found:
@@ -149,8 +157,7 @@ def push_pid_for_log(log: Path, wait: float | None = None) -> tuple[int | None, 
     if found:
         # The log's own writer ends with its task; an unrelated push does not.
         return found[0], f"the writer of {log}, which has no git push in its process tree"
-    return newest_push_pid(), (f"FALLBACK to the newest git push this user owns: no live process "
-                               f"holds {log} open for writing")
+    return None, f"no live process holds {log} open for writing: its push has ended"
 
 
 # The window paints the log as it reads it (user, 2026-10-19). A push's output goes to a file, so
@@ -333,10 +340,12 @@ def filter_selftest(monitor: str) -> list:
 
 
 def writer_selftest() -> list:
-    """Two pushes at once, each a background task's shell writing its own log with a `git ...
-    push` child, the second started last: each `--log` resolves to the git push in its own
+    """Four pushes at once, each a background task's shell writing its own log with a `git ...
+    push` child, started one after another: each `--log` resolves to the git push in its own
     writer's tree, never to the newest push, and so does `--monitor-command`. A log nobody writes
-    falls back to the newest push and says so."""
+    resolves to no pid (the push ended). A `--log` that does not exist -- the space-joined path
+    zsh built from `$T/$1.output` when `$1` held "<id> <label>" -- is refused, and
+    `--monitor-command` exits non-zero on it instead of printing the newest push's pid."""
     failures = []
     # `exec -a git` names the child `git`, and `push` is in its argv, as for a real push. It says
     # `ready` on stderr once running, then blocks reading stdin: the test waits on that line and
@@ -354,7 +363,7 @@ def writer_selftest() -> list:
         return next((int(k) for k in kids if is_git_push(int(k))), None)
 
     with tempfile.TemporaryDirectory() as tmp:
-        logs = [Path(tmp) / "a.output", Path(tmp) / "b.output"]
+        logs = [Path(tmp) / f"{name}.output" for name in "abcd"]
         try:
             gits = []
             for log in logs:
@@ -362,23 +371,31 @@ def writer_selftest() -> list:
                     proc = subprocess.Popen(["bash", "-c", fake_push], stdout=out, stdin=subprocess.PIPE,
                                             stderr=subprocess.PIPE, text=True)
                 procs.append(proc)
-                # b starts only after a's git says it runs, so b's is the newest push.
+                # Each starts only after the previous git says it runs, so d's is the newest push.
                 proc.stderr.readline()
                 gits.append(git_child(proc.pid))
             if None in gits:
                 failures.append(("writer", "fake push started", gits))
                 print(f"FAIL the fake git push children did not start: {gits}")
                 return failures
-            if newest_push_pid() != gits[1]:
+            if newest_push_pid() != gits[-1]:
                 failures.append(("writer", "premise", newest_push_pid()))
-                print(f"FAIL premise: b's git {gits[1]} is not the newest push ({newest_push_pid()})")
+                print(f"FAIL premise: d's git {gits[-1]} is not the newest push ({newest_push_pid()})")
+            resolved = []
             for log, git, shell in zip(logs, gits, procs):
                 pid, how = push_pid_for_log(log, wait=2)
-                if pid != git or how.startswith("FALLBACK"):
+                resolved.append(pid)
+                if pid != git:
                     failures.append(("writer", str(log), (pid, how)))
                     print(f"FAIL --log {log.name} resolved to {pid} ({how}); its writer {shell.pid}'s git push is {git}")
                 else:
-                    print(f"ok   --log {log.name}: writer shell {shell.pid} -> its git push {pid} (other push {sum(gits) - git})")
+                    print(f"ok   --log {log.name}: writer shell {shell.pid} -> its git push {pid}")
+            if len(set(resolved)) != len(logs):
+                failures.append(("writer", "distinct", resolved))
+                print(f"FAIL the {len(logs)} concurrent logs did not map to {len(logs)} distinct pushes: {resolved}")
+            else:
+                print(f"ok   {len(logs)} concurrent logs map to {len(logs)} distinct pushes {resolved}, "
+                      f"newest {gits[-1]} only for {logs[-1].name}")
                 got = subprocess.run([sys.executable, __file__, "--monitor-command", "--log", str(log)],
                                      capture_output=True, text=True, timeout=20)
                 if f"--pid={git} " not in got.stdout:
@@ -391,7 +408,7 @@ def writer_selftest() -> list:
                 procs.append(subprocess.Popen(["bash", "-c", "cat >/dev/null; :"], stdout=out,
                                               stdin=subprocess.PIPE, text=True))
             pid, how = push_pid_for_log(plain_log, wait=2)
-            if pid != procs[-1].pid or how.startswith("FALLBACK"):
+            if pid != procs[-1].pid:
                 failures.append(("writer", "no push in tree", (pid, how)))
                 print(f"FAIL a writer with no git push: {pid} ({how}), wanted the writer {procs[-1].pid}")
             else:
@@ -399,11 +416,26 @@ def writer_selftest() -> list:
             quiet = Path(tmp) / "quiet.output"
             quiet.write_text("")
             pid, how = push_pid_for_log(quiet, wait=0)
-            if not how.startswith("FALLBACK") or pid != newest_push_pid():
-                failures.append(("writer", "fallback", (pid, how)))
-                print(f"FAIL a log nobody writes: {pid} ({how})")
+            if pid is not None:
+                failures.append(("writer", "no writer", (pid, how)))
+                print(f"FAIL a log nobody writes resolved to pid {pid} ({how}), wanted none")
             else:
-                print(f"ok   a log nobody writes falls back and says so: {how}")
+                print(f"ok   a log nobody writes gets no pid, with pushes running: {how}")
+            # zsh does not split `$p`, so `set -- $p` put "a push-a" in $1 and the path became this.
+            joined = Path(tmp) / "a push-a.output"
+            try:
+                pid, how = push_pid_for_log(joined, wait=0)
+                failures.append(("writer", "missing log", (pid, how)))
+                print(f"FAIL a --log that does not exist resolved to {pid} ({how})")
+            except SystemExit as refused:
+                print(f"ok   a --log that does not exist is refused: {refused}")
+            got = subprocess.run([sys.executable, __file__, "--monitor-command", "--log", str(joined)],
+                                 capture_output=True, text=True, timeout=20)
+            if got.returncode == 0 or "--pid=" in got.stdout:
+                failures.append(("writer", "missing log cli", (got.returncode, got.stdout)))
+                print(f"FAIL --monitor-command on a missing --log exited {got.returncode}: {got.stdout.strip()}")
+            else:
+                print(f"ok   --monitor-command on a missing --log exits {got.returncode} and prints no pid")
         finally:
             for p in procs:
                 try:
@@ -458,8 +490,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--log", type=Path, help="the push's output file (a background task's output)")
     parser.add_argument("--pid", type=int, help="the git push process; default: the git push writing --log "
                         "(the git push in the tree of the process holding it open for writing, else that "
-                        "process), "
-                        "else the newest one this user owns")
+                        "process); with no writer the push has ended and the log is shown whole")
     parser.add_argument("--title", default="git push", help="the window's title (the tab's with --tab)")
     parser.add_argument("--focus", action="store_true", help="switch to the new window instead of staying put")
     parser.add_argument("--tab", action="store_true", help="open a new tab instead of a split in the agent's own tab")
