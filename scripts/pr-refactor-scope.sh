@@ -2,8 +2,18 @@
 # Decide whether a PR is in scope for the DLL byte-identity gate
 # (.github/workflows/refactor-byte-identical.yml).
 #
-# In scope when the branch name contains "refactor", or the PR title contains
-# "move" or "refactor" -- matched case-insensitively.
+# In scope when the branch name contains "refactor", or the PR title has the
+# word "move" or "refactor" -- matched case-insensitively.
+#
+# The title is matched by word, not by substring: it is split on every
+# character that is not a letter or digit, and a PR is in scope when one of the
+# pieces is move, moves, moved, moving, refactor, refactors, refactored or
+# refactoring. The split also covers the Conventional Commits type
+# (`refactor(scope): ...`, `refactor: ...`, `refactor!: ...`). Substring matching
+# put "remove", "removal" and "movement" titles in scope as moves, so a PR
+# titled "...: remove the dead seam" ran the gate. The branch name keeps its
+# substring match: no English word other than refactor's own forms contains
+# "refactor", so it has no such false hit.
 #
 # Lives here rather than inline in the workflow for two reasons: the matching is
 # then unit-testable (scripts/test-pr-refactor-scope.sh), and the PR title --
@@ -34,16 +44,18 @@ else
 		;;
 	esac
 	if [ "$run" = false ]; then
-		case "$title" in
-		*refactor*)
-			run=true
-			reason="PR title contains 'refactor'"
-			;;
-		*move*)
-			run=true
-			reason="PR title contains 'move'"
-			;;
-		esac
+		# set -f: the title is attacker-controlled, so its words must not glob.
+		set -f
+		for word in $(printf '%s' "$title" | tr -c 'a-z0-9' ' '); do
+			case "$word" in
+			refactor | refactors | refactored | refactoring | move | moves | moved | moving)
+				run=true
+				reason="PR title has the word '$word'"
+				break
+				;;
+			esac
+		done
+		set +f
 	fi
 fi
 

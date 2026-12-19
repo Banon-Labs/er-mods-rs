@@ -23,16 +23,30 @@ expect true pull_request REFACTOR-loading "tidy up"              "branch match i
 expect true pull_request feature/x "Refactor the quit menu"      "title contains refactor"
 expect true pull_request feature/x "Move the cover above CONTINUE" "title contains move"
 expect true pull_request feature/x "MOVE it"                     "title match is case-insensitive"
+expect true pull_request feature/x "Moves the cover"             "title has 'moves'"
+expect true pull_request feature/x "cover moved above CONTINUE"  "title has 'moved'"
+expect true pull_request feature/x "Moving the quit menu hooks"  "title has 'moving'"
+expect true pull_request feature/x "Refactored the loader"       "title has 'refactored'"
+expect true pull_request feature/x "Refactoring the loader"      "title has 'refactoring'"
+expect true pull_request feature/x "refactor(er-quit-menu-core): tidy" "Conventional Commits refactor( type"
+expect true pull_request feature/x "refactor: tidy"              "Conventional Commits refactor: type"
+expect true pull_request feature/x "refactor!: tidy"             "Conventional Commits refactor!: type"
+expect true pull_request feature/x "chore(x): move/rename the seam" "word next to punctuation"
 expect true workflow_dispatch "" ""                              "manual dispatch always runs"
 
 # --- out of scope ----------------------------------------------------------
 expect false pull_request feature/x "Add the invasion warp"      "unrelated PR"
 expect false pull_request feature/x ""                           "empty title"
 expect false pull_request "" ""                                  "empty branch and title"
-# Substring matching is deliberate and it over-triggers; pin the known cases so
-# the behaviour is a decision on record rather than an accident.
-expect true pull_request feature/x "Remove the dead menu route"  "'remove' contains 'move' (known over-trigger)"
-expect true pull_request feature/x "Movement injection probe"    "'movement' contains 'move' (known over-trigger)"
+# The title is matched by word: words that only contain move/refactor stay out.
+expect false pull_request feature/x "Remove the dead menu route" "'remove' is not 'move'"
+expect false pull_request feature/x "chore(x): remove the dead seam" "'remove' after a Conventional type"
+expect false pull_request feature/x "Removed the dead route"     "'removed' is not 'moved'"
+expect false pull_request feature/x "Removal of the dead route"  "'removal' is not a move"
+expect false pull_request feature/x "Removes and removing"       "'removes'/'removing' are not moves"
+expect false pull_request feature/x "Movement injection probe"   "'movement' is not 'move'"
+expect false pull_request feature/x "Unmovable cover"            "'unmovable' is not 'move'"
+expect false pull_request feature/x "* ? [a-z] glob chars"       "title glob characters do not expand"
 
 # --- injection safety ------------------------------------------------------
 # A PR title is attacker-controlled. It must stay data, never become code.
