@@ -107,7 +107,7 @@ def promises(closing: str) -> list[Promise]:
 
 
 def _dedupe(refs: list[ral.Ref]) -> list[ral.Ref]:
-    """A bare "#645" beside the PR's own link is the same PR: keep the one that names a repository."""
+    """A bare "#N" beside the PR's own link is the same PR: keep the one that names a repository."""
     named = {r.number for r in refs if r.repo}
     out = [r for r in refs if r.repo or r.number not in named]
     # "cupcake-config #9" beside "Banon-Labs/cupcake-config #9": keep the one with the owner.
