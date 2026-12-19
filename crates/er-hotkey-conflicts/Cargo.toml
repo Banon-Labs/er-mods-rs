@@ -51,5 +51,10 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemServices",
 ] }
 
+# Test builds send this crate's `ShellLogBase::Cwd` log to the temp directory instead of the crate
+# directory `cargo test` runs in (er-game-base `log::TEST_LOG_SINK_DIR`).
+[dev-dependencies]
+er-game-base = { path = "../er-game-base", features = ["test-log-sink"] }
+
 [lints]
 workspace = true
