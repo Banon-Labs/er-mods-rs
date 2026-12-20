@@ -393,7 +393,10 @@ CASES = [
         None,
         "a question-only closer asking to mark cupcake-config #9 ready carries the PR link in the "
         "question while b7ml62pxe polls it: ready_ask_needs_link, the receiver guard and the "
-        "running-task guards all accept it",
+        "running-task guards all accept it. Its checks are pinned green: the closer promises a "
+        "merge on the ready flip without a CI condition, which ready_merge_needs_checks accepts "
+        "only then",
+        env=(("CUPCAKE_PR_CHECKS_OVERRIDE", json.dumps({"9": "PASS"})),),
     ),
     Case(
         "commit_ask_hit_skill_buff.jsonl",
@@ -1216,7 +1219,10 @@ CASES = [
         "`until [ \"$(gh pr view 642 --json isDraft ...)\" = false ]` loop still runs, tailed in a "
         "split and named by task id in the closer -- its exit is the undraft, so it must NOT halt. "
         "The ask leads the message, so no_unexecuted_promise's BURIED arm does not fire either. The "
-        "closer also links both PRs, which ready_ask_needs_link requires of it",
+        "closer also links both PRs, which ready_ask_needs_link requires of it. The PRs' checks are "
+        "pinned green, since 'I'll merge them' states no CI condition (ready_merge_needs_checks)",
+        env=(("CUPCAKE_PR_CHECKS_OVERRIDE",
+              json.dumps({n: "PASS" for n in ("642", "643", "6", "7")})),),
     ),
     Case(
         "ready_ask_no_link.jsonl",
@@ -1252,7 +1258,10 @@ CASES = [
         "'The other seven are drafts waiting for you to mark them ready.' above a table linking all "
         "seven, while `until for n in 693 ... 700; do [ \"$(gh pr view $n ...)\" = false ] ...` "
         "runs. The merged PR is not asked about and the loop polls the seven through `$n`, so "
-        "neither ready_ask_needs_link nor the receiver guard may halt it",
+        "neither ready_ask_needs_link nor the receiver guard may halt it. The seven are pinned "
+        "green, since 'so I can start its merge' states no CI condition (ready_merge_needs_checks)",
+        env=(("CUPCAKE_PR_CHECKS_OVERRIDE",
+              json.dumps({str(n): "PASS" for n in (693, 694, 695, 696, 697, 698, 700)})),),
     ),
     Case(
         "ready_ask_merged_list_loop_poll.jsonl",
@@ -1269,6 +1278,37 @@ CASES = [
         "a merged PR beside an open one: '... is already merged into main. #701 is a draft waiting "
         "for you to mark it ready' with no link and nothing polling. The merged PR is left out, "
         "the open one still needs its link and a poll, so it must halt",
+    ),
+    Case(
+        "ready_merge_checks_unstated.jsonl",
+        "merges once its CI passes",
+        "the incident shape: 'bq7rd3k1x polls <pull/803 link>, and it merges once you mark it "
+        "ready.' while `stage / policy` is measured in progress. The ready flip alone merges "
+        "nothing, and the closer does not say so, so it must halt (user: \"I marked as ready and "
+        "nothing happened. You lied because CI checks didn't run yet\")",
+        env=(("CUPCAKE_PR_CHECKS_OVERRIDE",
+              json.dumps({"Banon-Labs/er-mods-rs#803": "PENDING:stage / policy=in_progress"})),),
+    ),
+    Case(
+        "ready_merge_checks_unstated.jsonl",
+        "merges once its CI passes",
+        "the same closer when gh cannot measure the checks: the text alone decides, and it states "
+        "no checks condition, so it must halt",
+    ),
+    Case(
+        "ready_merge_checks_unstated.jsonl",
+        None,
+        "the same closer with every check of #803 measured green: marking it ready is all the merge "
+        "waits for, so the promise is true and it must NOT halt",
+        env=(("CUPCAKE_PR_CHECKS_OVERRIDE", json.dumps({"Banon-Labs/er-mods-rs#803": "PASS"})),),
+    ),
+    Case(
+        "ready_merge_checks_stated.jsonl",
+        None,
+        "'... it merges once you mark it ready and its CI passes.' with `stage / policy` measured in "
+        "progress: the closer states the wait, so it must NOT halt",
+        env=(("CUPCAKE_PR_CHECKS_OVERRIDE",
+              json.dumps({"Banon-Labs/er-mods-rs#803": "PENDING:stage / policy=in_progress"})),),
     ),
     Case(
         "ask_external_state_loop_polls_other_prs.jsonl",
@@ -2159,6 +2199,10 @@ def run_hook_once(
         # so a fixture whose closer reports a merge was judged against this machine's worktrees.
         # No PR is merged unless the case says so.
         env["CUPCAKE_MERGED_PR_HEADS_OVERRIDE"] = "{}"
+        # ready_merge_needs_checks asks `gh pr checks` about every PR a closer promises will merge
+        # once marked ready; no fixture reaches GitHub, and a PR's checks are unmeasured unless the
+        # case pins them.
+        env["CUPCAKE_PR_CHECKS_OVERRIDE"] = "{}"
         # Before the empty global root above, the hook also evaluated the global tree
         # (~/.config/cupcake), and its background_task_needs_tail halts only when KITTY_WINDOW_ID
         # is set, so a suite started

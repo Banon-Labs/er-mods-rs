@@ -310,6 +310,21 @@ or the session has an open split from `scripts/kitty-user-command.py` with `gh p
 and both remedies. Tested by `.cupcake/tests/ready_ask_needs_link_test.rego` and the
 `ready_ask_*.jsonl` fixtures in `scripts/test-cupcake-stop-guards.py`.
 
+A promise that a PR merges once the user marks it ready also says what its CI checks still have to
+do (user correction: "I marked as ready and nothing happened. You lied because CI checks didn't run
+yet"). The closer had said a `scripts/merge-when-ready.py` task merges the PR "once you mark it
+ready" while its `stage / policy` check was pending; merge-when-ready waits for ready and green
+checks, so the ready flip changed nothing the user could see. The Stop guard
+`.cupcake/policies/claude/ready_merge_needs_checks.rego` (ER-EFFECTS-READY-MERGE-NEEDS-CHECKS) over
+`.cupcake/signals/last_assistant_ready_merge_checks.sh` (`scripts/cupcake_ready_merge_checks.py
+--selftest`; `--replay` judges recent closers, `--judge '<text>'` one closer) halts a closer that
+promises such a merge without that condition. It measures each PR with `gh pr checks`: a PR whose
+checks all passed is not halted; a pending one needs the wait stated ("once its CI passes", the
+pending check named); a failed one needs the failure stated; when gh cannot answer, any statement of
+the checks will do. Tested by `.cupcake/tests/ready_merge_needs_checks_test.rego` and the
+`ready_merge_checks_*.jsonl` fixtures in `scripts/test-cupcake-stop-guards.py`, which pin the
+measurement through `CUPCAKE_PR_CHECKS_OVERRIDE`.
+
 A monitor or loop that is no longer needed is stopped first, before anything else (user directive
 2026-10-07: "any time you have a monitor that runs after you don't need it, the first thing you
 should do is stop it"). A turn may not end while a background Bash or Monitor task this session

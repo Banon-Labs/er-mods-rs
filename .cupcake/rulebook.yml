@@ -55,6 +55,14 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_one_question.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_one_question.sh"'
     timeout_seconds: 5
 
+  # Does the closer promise a PR merges once the user marks it ready, without saying what its CI
+  # checks still have to do? Read by ready_merge_needs_checks (ER-EFFECTS-READY-MERGE-NEEDS-CHECKS).
+  # Registered for the timeout: it asks `gh pr checks` (and, for a PR with none, `gh api`) once per
+  # PR, in parallel, each call capped at 3 s and all of them at 6 s.
+  last_assistant_ready_merge_checks:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_ready_merge_checks.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_ready_merge_checks.sh"'
+    timeout_seconds: 10
+
   # Does the closer report finished work as uncommitted, in trees git says are dirty, without a
   # line holding only `authorize commit`? Read by uncommitted_needs_commit_ask
   # (ER-EFFECTS-UNCOMMITTED-NEEDS-COMMIT-ASK). Registered for the timeout: it runs `git status` on

@@ -72,6 +72,7 @@ all_halts contains decision if some decision in data.cupcake.policies.claude.no_
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_unwatched_red_stage.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.one_question_per_message.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.ready_ask_needs_link.halt
+all_halts contains decision if some decision in data.cupcake.policies.claude.ready_merge_needs_checks.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.uncommitted_needs_commit_ask.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.merged_pr_worktree.halt
 
