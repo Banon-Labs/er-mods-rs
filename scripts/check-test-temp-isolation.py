@@ -171,6 +171,17 @@ EXEMPT_SITES: dict[tuple[str, str], str] = {
         "when ER_LZUTF8_REFERENCE_JS says nothing, and a pid in it could never match a file that "
         "some earlier session extracted. A concurrent run reading the same bundle is correct."
     ),
+    (
+        "crates/er-game-base/src/log.rs",
+        "temp_dir().join(TEST_LOG_SINK_DIR)",
+    ): (
+        "WRITE-ONLY LOG SINK, never a fixture. Test builds send `ShellLogBase::Cwd` logs here "
+        "instead of the crate directory `cargo test` runs in. No test reads a file in it back "
+        "(the one test naming it checks only the resolved path and that the directory exists), "
+        "and nothing removes it, so two processes sharing it can only interleave log lines. "
+        "Being fixed is the point: each file is rotated per run (one `.prev`), so the directory "
+        "stays bounded, where a pid in the name would add a directory for every test run."
+    ),
 }
 
 # --------------------------------------------------------------------------------------------
