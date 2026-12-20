@@ -86,6 +86,15 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/pr_title_check.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/pr_title_check.sh"'
     timeout_seconds: 5
 
+  # Is the local `main` of the repository a work-starting call (Edit/Write, an Agent launch, a
+  # `git worktree add` or branch creation) works in behind origin's `main`? Read by
+  # no_work_on_stale_main (ER-EFFECTS-NO-WORK-ON-STALE-MAIN). Registered for the timeout: an
+  # uncached `git ls-remote origin` took 0.37-0.40 s here, capped at 3 s; the answer is cached
+  # for 60 s, and the local git reads take a few ms. The script caps itself at 5 s.
+  main_sync_state:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/main_sync_state.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/main_sync_state.sh"'
+    timeout_seconds: 6
+
   # Has the run that is up stamped the commit its branch will push? Read by teardown_must_relaunch
   # for `er-teardown.py --reason=stamped-<token>`. Registered for the timeout (its last step is
   # scripts/check-runtime-evidence.sh, capped at 22 s); any other command answers nothing at once.

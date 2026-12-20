@@ -1809,6 +1809,11 @@ opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.c
 # collection and verdicts against the real checker, then the policy against a fixture signal.
 python3 "$repo_root/scripts/cupcake_pr_title_check.py" --selftest
 opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/gh_pr_title_conventional.rego" "$repo_root/.cupcake/tests/gh_pr_title_conventional_test.rego"
+# The stale-main guard: the reader against a fixture origin and clones (which calls start work,
+# behind/diverged/current, the printed sync command run for real, timeout and no-origin allows),
+# then the policy against a fixture signal.
+python3 "$repo_root/scripts/cupcake_main_sync.py" --selftest
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_work_on_stale_main.rego" "$repo_root/.cupcake/tests/no_work_on_stale_main_test.rego"
 opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_repo_network_banners_prompt_context.rego" "$repo_root/.cupcake/tests/no_repo_network_banners_prompt_context_test.rego"
 opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/require_scoped_cargo.rego" "$repo_root/.cupcake/tests/require_scoped_cargo_test.rego"
 # And the half `opa test` cannot reach. A green policy suite does not mean production-allowed or
