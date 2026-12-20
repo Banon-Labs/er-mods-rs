@@ -301,7 +301,9 @@ def state(directory: str) -> tuple[str, str, str, str, str, str] | None:
         kind = override.strip().upper()
         if kind not in ("BEHIND", "DIVERGED"):
             return None
-        return kind, *_named("55", "1" * 12, "2" * 12, top)
+        # Pinned whole, sync command included: CI checks out a detached commit, where no worktree
+        # holds `main` and the measured command would be the `fetch` form instead.
+        return kind, top, "55", "1" * 12, "2" * 12, f"git -C {shlex.quote(top)} pull --ff-only {REMOTE} {BRANCH}"
     local = out(git(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{BRANCH}"))
     if not local:
         return None
