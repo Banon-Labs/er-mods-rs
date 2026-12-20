@@ -184,8 +184,13 @@ def selftest() -> int:
         ["started 13:32:55", "exit=0 13:32:59"],
     )
 
-    # The same through a real pipe held open, as a Monitor runs it: both lines must arrive while
-    # the writer is still alive.
+    # `run_stream` over a real pipe held open, on a fake clock: the held line must go out from the
+    # select timeout, while the writer is still open.
+    stream = stream_wake_check()
+    if stream:
+        failures.append(stream)
+
+    # The same through this script as a Monitor runs it, a real pipe the test holds open.
     live = live_pipe_check()
     if live:
         failures.append(live)
@@ -194,42 +199,108 @@ def selftest() -> int:
         print(f"FAIL {failure}", file=sys.stderr)
     if failures:
         return 1
-    print("monitor-throttle selftest: 6 checks passed")
+    print("monitor-throttle selftest: 7 checks passed")
     return 0
 
 
+#: How long a pipe check waits before it calls the throttle hung. Not a latency bound: a correct
+#: throttle answers in microseconds of CPU (the end-to-end check also waits out its 10 s window),
+#: and the only failure this catches is a held line that never goes out, which waits forever. Under
+#: check.sh the selftest runs at SCHED_IDLE (scripts/lib/cpu-courtesy.sh) beside other suites and
+#: DLL builds, where seconds pass between a wake-up and the CPU to act on it; the 13 s budget this
+#: replaced asserted the window plus 3 s of scheduling and failed there.
+HANG_SECONDS = 120.0
+
+
+def stream_wake_check() -> str:
+    """Feed `run_stream` `started` and `exit=0` through a real pipe that stays open, on a fake
+    clock. `started` opens the window at 0; the clock then reads 9, so `exit=0` is held with a
+    deadline of 10, and every later read adds 0.5 s. The pipe stays open and empty, so only the
+    select timing out and `tick` can emit `exit=0` (after about 0.5 s of real time); the outcome
+    depends on the order of the clock reads, never on how fast they come. The pipe is closed only
+    after `exit=0` is emitted, so a held line released by end-of-stream instead fails. Returns ""
+    or the failure."""
+    import threading
+
+    read_fd, write_fd = os.pipe()
+    clock = [0.0]
+    stepping = [False]
+    out: list[tuple[str, bool]] = []
+    write_open = [True]
+
+    def now() -> float:
+        stamp = clock[0]
+        if stepping[0]:
+            clock[0] += 0.5
+        return stamp
+
+    def emit(line: str) -> None:
+        out.append((line, write_open[0]))
+        if line == "started":
+            clock[0] = 9.0
+            stepping[0] = True
+        elif write_open[0]:
+            write_open[0] = False
+            os.close(write_fd)
+
+    os.write(write_fd, b"started\nexit=0\n")
+    worker = threading.Thread(target=run_stream, args=(read_fd, 10.0, emit, now), daemon=True)
+    worker.start()
+    worker.join(HANG_SECONDS)
+    hung = worker.is_alive()
+    if write_open[0]:
+        write_open[0] = False
+        os.close(write_fd)
+    if not hung:
+        os.close(read_fd)
+    want = [("started", True), ("exit=0", True)]
+    if hung or out != want:
+        return (f"run_stream, pipe held open: got {out!r} (line, pipe still open)"
+                f"{' and it never returned' if hung else ''}, want {want!r}")
+    return ""
+
+
 def live_pipe_check() -> str:
-    """Run this script with a 10 s window behind a writer that prints `started`, then `exit=0` 1 s
-    later, then holds the pipe open. Returns "" when both lines arrive before the writer ends (the
-    second about 10 s in), else what went wrong."""
-    writer = subprocess.Popen(
-        ["bash", "-c", "echo started; sleep 1; echo exit=0; sleep 14"], stdout=subprocess.PIPE
-    )
+    """Run this script with a 10 s window on a pipe the test writes `started` and `exit=0` into and
+    holds open. Returns "" when both lines arrive while the pipe is still open, else what went wrong.
+    Timing is not judged: the pipe is closed only after `exit=0` arrives, or after HANG_SECONDS."""
+    read_fd, write_fd = os.pipe()
     proc = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "10"], stdin=writer.stdout,
+        [sys.executable, os.path.abspath(__file__), "10"], stdin=read_fd,
         stdout=subprocess.PIPE, text=True,
     )
-    writer.stdout.close()
+    os.close(read_fd)
+    os.write(write_fd, b"started\nexit=0\n")
     start = time.monotonic()
     got: list[tuple[float, str]] = []
+    write_open = True
     try:
-        while len(got) < 2 and time.monotonic() - start < 13.0:
-            ready, _, _ = select.select([proc.stdout], [], [], 13.0 - (time.monotonic() - start))
-            if not ready:
+        # One line per readline: the child writes and flushes each line on its own, 10 s apart.
+        while len(got) < 2:
+            left = HANG_SECONDS - (time.monotonic() - start)
+            if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
                 break
             line = proc.stdout.readline()
             if not line:
                 break
             got.append((round(time.monotonic() - start, 1), line.rstrip("\n")))
+        os.close(write_fd)
+        write_open = False
+        if len(got) < 2:
+            # What the child says once the stream ends tells a held-forever line from a dead child.
+            tail = proc.stdout.read()
+            got.extend((round(time.monotonic() - start, 1), f"after close: {l}")
+                       for l in tail.splitlines())
     finally:
-        writer.kill()
+        if write_open:
+            os.close(write_fd)
         proc.kill()
-        writer.wait()
         proc.wait()
     lines = [line for _, line in got]
     print(f"live pipe, writer held open: {got}")
     if lines != ["started", "exit=0"]:
-        return f"live pipe held open: got {got!r}, want started then exit=0 before 13 s"
+        return (f"live pipe held open: got {got!r}, want started then exit=0 while the pipe is "
+                f"open (gave up after {HANG_SECONDS:g} s)")
     return ""
 
 
