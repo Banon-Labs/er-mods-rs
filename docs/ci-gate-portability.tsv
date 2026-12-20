@@ -150,6 +150,7 @@ portable	-	test-cupcake-delivered-shape.py	source/AST/text analysis only	policy
 portable	-	cupcake_push_target_repo.py --selftest	builds a linked working tree and a stranger repository in a temp dir; no game image, no network	policy
 portable	-	cupcake_python_script_writes.py --selftest	scans python files it writes to a temp dir; no game image, no network	policy
 portable	-	cupcake_stamped_run.py --selftest	builds three fixture repositories and run roots in a temp dir and points the evidence scan at them; no game image, no network	policy
+portable	-	cupcake_main_sync.py --selftest	builds a bare origin and clones in a temp dir and syncs them with local git; no game image, no network	policy
 portable	-	cupcake_pr_title_check.py --selftest	judges fixture gh commands with the repo's own conventional-commit checker in-process and as a subprocess; no game image, no network	policy
 portable	-	cupcake_worktree_branches.py --selftest	parses porcelain text held in the script; no git, no game image, no network	policy
 portable	-	cupcake_git_globals.py --selftest	walks argv held in the script and reads the tracked rego files that copy its table; no git, no game image, no network	policy
