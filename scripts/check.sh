@@ -634,18 +634,154 @@ _check_tool_skip() {
 	return 0
 }
 
+# --- A failure on a starved box is retried, and judged by the retry -------------------------------
+# The policy stage of pre-push 5a76b8a3 ran 15737 s at nice 10 under SCHED_IDLE while an unrelated
+# 10-worker job at nice 1 held every core (load 30-40, `cpu pressure some avg10` 40-98 in the
+# steps' own starved_or_hung notes, ~1 s of CPU per 25 s). Four steps went `FAILED`, every one on a
+# wall-clock bound: opa's per-test `--timeout 60s` (eval_cancel_error) in two of them, the push
+# signal's answer-inside-its-cap timings, and a cupcake signal that timed out, which the commit
+# guard reads as "branch unknown" and denies. None of the four is about the tree, and `FAILED` told
+# the reader they were.
+#
+# The evidence is the box's CPU pressure over the step's own run: the `some total` counter of
+# /proc/pressure/cpu (microseconds in which a runnable task waited for a CPU), as a share of the
+# step's wall time, and the step's own CPU over that time (see _check_attempt_starved). A step that
+# exits non-zero, not killed, while that share is at least ER_CHECK_STARVED_PCT (25) and the step
+# got under a core is run once more, and the retry decides:
+#   - the retry passes: passed, and the summary names the step as passed on retry;
+#   - the retry fails with the box below the threshold: `FAILED`, as before;
+#   - the retry fails with the box starved again: `INCONCLUSIVE` -- no verdict, not a pass, and still
+#     a red exit, so a real failure on a starved box is never turned into a pass.
+# A failure on a quiet box is `FAILED` at once and never retried. Where the pressure file cannot be
+# read (no PSI, ER_CHECK_PSI_CPU pointing nowhere) there is no evidence, so nothing is retried.
+# Only this stage's own step rows at top level are judged; a shim called inside `$(...)` or a
+# pipeline runs once, since what it records there would not reach the summary.
+_check_retried_lines=()
+_check_retried_cmds=()
+declare -A _check_inconclusive_why=()
+_check_psi_file=${ER_CHECK_PSI_CPU:-/proc/pressure/cpu}
+_check_starved_pct=${ER_CHECK_STARVED_PCT:-25}
+_check_starved_millicores=${ER_CHECK_STARVED_MILLICORES:-1000}
+
+# `some total=` of the pressure file, in microseconds, into _check_psi_total; empty when unreadable.
+_check_psi_read() {
+	_check_psi_total=""
+	local first word
+	{ IFS= read -r first <"$_check_psi_file"; } 2>/dev/null || return 0
+	for word in $first; do
+		[[ $word == total=* && ${word#total=} =~ ^[0-9]+$ ]] && _check_psi_total=${word#total=}
+	done
+	return 0
+}
+
+# Microseconds since the epoch, from bash's own clock (no fork).
+_check_now_us() {
+	local now=${EPOCHREALTIME/[.,]/}
+	printf '%s' "$((10#$now))"
+}
+
+# CPU time of this shell's reaped children (cutime + cstime of /proc/$$/stat), in clock ticks, into
+# _check_child_ticks; empty when unreadable. A step's whole tree is reaped by the time it returns,
+# so the delta over an attempt is what the step itself got.
+_check_clk_tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
+[[ $_check_clk_tck =~ ^[1-9][0-9]*$ ]] || _check_clk_tck=100
+_check_child_cpu() {
+	_check_child_ticks=""
+	local stat
+	{ IFS= read -r stat <"/proc/$$/stat"; } 2>/dev/null || return 0
+	local -a f
+	read -r -a f <<<"${stat##*) }"
+	[[ ${f[13]:-} =~ ^[0-9]+$ && ${f[14]:-} =~ ^[0-9]+$ ]] && _check_child_ticks=$((f[13] + f[14]))
+	return 0
+}
+
+# Run one attempt of a step; sets _check_attempt_status, _check_attempt_pct (the pressure share in
+# percent over the attempt, or empty when the pressure file could not be read) and
+# _check_attempt_millicores (the step's own CPU over its wall time, 1000 = one core, or empty).
+_check_attempt() {
+	local psi0 cpu0 t0 t1 wall
+	_check_psi_read
+	psi0=$_check_psi_total
+	_check_child_cpu
+	cpu0=$_check_child_ticks
+	t0=$(_check_now_us)
+	command "$@"
+	_check_attempt_status=$?
+	t1=$(_check_now_us)
+	_check_psi_read
+	_check_child_cpu
+	wall=$((t1 - t0))
+	((wall < 1)) && wall=1
+	_check_attempt_pct=""
+	if [[ -n $psi0 && -n $_check_psi_total ]]; then
+		_check_attempt_pct=$(((_check_psi_total - psi0) * 100 / wall))
+	fi
+	_check_attempt_millicores=""
+	if [[ -n $cpu0 && -n $_check_child_ticks ]]; then
+		_check_attempt_millicores=$(((_check_child_ticks - cpu0) * 1000000000 / _check_clk_tck / wall))
+	fi
+	return 0
+}
+
+# Starved: the box's pressure was at or over the threshold and the step itself got under
+# ER_CHECK_STARVED_MILLICORES (1000, one core) of CPU on average. The second half is what tells a
+# step starved by someone else from one that made the pressure itself: test-cupcake-policies.py runs
+# a pool of multi-threaded `cupcake eval`s that can push `some` high on its own while it holds
+# several cores, and a real failure of such a step must stay `FAILED`, not be retried into
+# `INCONCLUSIVE`. Starved under SCHED_IDLE, the steps of 5a76b8a3 got 0.2-9 s of CPU per 25 s.
+_check_attempt_starved() {
+	[[ -n $_check_attempt_pct ]] && ((_check_attempt_pct >= _check_starved_pct)) || return 1
+	[[ -z $_check_attempt_millicores ]] || ((_check_attempt_millicores < _check_starved_millicores))
+}
+
+# `_check_exec <line> <program> <args...>`: every shim's last step.
+_check_exec() {
+	local line=$1
+	shift
+	if [[ $BASH_SUBSHELL -ne 0 || -z ${_check_row_at[$line]:-} ]]; then
+		command "$@"
+		return
+	fi
+	_check_attempt "$@"
+	local status=$_check_attempt_status first_pct=$_check_attempt_pct
+	if ((status == 0 || status == 124 || status >= 128)) || ! _check_attempt_starved; then
+		return "$status"
+	fi
+	local cmd=${_check_step_cmd[$line]:-$*}
+	printf '\n>>> check.sh: line %s exited %s while the box was starved (cpu pressure some %s%% of its wall time, threshold %s%%; the step got %s millicores): %s\n>>> running it once more; the retry is the verdict\n\n' \
+		"$line" "$status" "$first_pct" "$_check_starved_pct" "${_check_attempt_millicores:-unknown}" "$cmd" >&2
+	_check_attempt "$@"
+	status=$_check_attempt_status
+	if ((status == 0)); then
+		_check_retried_lines+=("$line")
+		_check_retried_cmds+=("$cmd")
+		printf '\n>>> check.sh: line %s PASSED on retry (cpu pressure some %s%%); its first attempt failed only on a starved box\n\n' \
+			"$line" "${_check_attempt_pct:-unknown}" >&2
+		return 0
+	fi
+	if ((status == 124 || status >= 128)) || ! _check_attempt_starved; then
+		return "$status"
+	fi
+	_check_inconclusive_lines+=("$line")
+	_check_inconclusive_cmds+=("$cmd")
+	_check_inconclusive_why[$line]="exited $status twice, both times on a starved box (cpu pressure some ${first_pct}% then ${_check_attempt_pct}%, threshold ${_check_starved_pct}%)"
+	printf '\n>>> check.sh INCONCLUSIVE at line %s: %s\n>>> %s\n>>> no verdict from this step; NOT a pass -- run it again on a quiet box\n\n' \
+		"$line" "$cmd" "${_check_inconclusive_why[$line]}" >&2
+	return 0
+}
+
 # python3 and bash interpret a repo gate, so they are the two that can hit a missing input.
 python3() {
 	_check_step_cmd[${BASH_LINENO[0]}]="python3 $*"
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
 	_check_dep_skip "${BASH_LINENO[0]}" python3 "$@" && return 0
-	command python3 "$@"
+	_check_exec "${BASH_LINENO[0]}" python3 "$@"
 }
 bash() {
 	_check_step_cmd[${BASH_LINENO[0]}]="bash $*"
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
 	_check_dep_skip "${BASH_LINENO[0]}" bash "$@" && return 0
-	command bash "$@"
+	_check_exec "${BASH_LINENO[0]}" bash "$@"
 }
 # The rest can only hit a missing tool. `cupcake` has a shim for the stage test alone, further
 # down: the fail-fast guard owns its missing-binary case, because later steps consume its output
@@ -658,25 +794,25 @@ cargo() {
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
 	_check_dep_skip "${BASH_LINENO[0]}" cargo "$@" && return 0
 	_check_tool_skip cargo "${BASH_LINENO[0]}" cargo "$@" && return 0
-	command cargo "$@"
+	_check_exec "${BASH_LINENO[0]}" cargo "$@"
 }
 opa() {
 	_check_step_cmd[${BASH_LINENO[0]}]="opa $*"
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
 	_check_tool_skip opa "${BASH_LINENO[0]}" opa "$@" && return 0
-	command opa "$@"
+	_check_exec "${BASH_LINENO[0]}" opa "$@"
 }
 rustfmt() {
 	_check_step_cmd[${BASH_LINENO[0]}]="rustfmt $*"
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
 	_check_tool_skip rustfmt "${BASH_LINENO[0]}" rustfmt "$@" && return 0
-	command rustfmt "$@"
+	_check_exec "${BASH_LINENO[0]}" rustfmt "$@"
 }
 shellcheck() {
 	_check_step_cmd[${BASH_LINENO[0]}]="shellcheck $*"
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
 	_check_tool_skip shellcheck "${BASH_LINENO[0]}" shellcheck "$@" && return 0
-	command shellcheck "$@"
+	_check_exec "${BASH_LINENO[0]}" shellcheck "$@"
 }
 # The one shim the header above says does not exist, added when the suite grew stages. It still
 # does not carry _check_tool_skip: a missing cupcake is owned by the fail-fast guard below, whose
@@ -685,7 +821,7 @@ shellcheck() {
 cupcake() {
 	_check_step_cmd[${BASH_LINENO[0]}]="cupcake $*"
 	_check_stage_skip "${BASH_LINENO[0]}" && return 0
-	command cupcake "$@"
+	_check_exec "${BASH_LINENO[0]}" cupcake "$@"
 }
 
 _check_summary() {
@@ -764,9 +900,19 @@ _check_summary() {
 	fi
 	if [[ $inconclusive -gt 0 ]]; then
 		echo
-		echo "INCONCLUSIVE steps (killed before reaching a verdict -- NOT passes):"
+		echo "INCONCLUSIVE steps (killed, or failed only on a starved box -- NOT passes):"
 		for ((i = 0; i < inconclusive; i++)); do
 			printf '  line %-5s %s\n' "${_check_inconclusive_lines[i]}" "${_check_inconclusive_cmds[i]}"
+			if [[ -n ${_check_inconclusive_why[${_check_inconclusive_lines[i]}]:-} ]]; then
+				printf '        %s\n' "${_check_inconclusive_why[${_check_inconclusive_lines[i]}]}"
+			fi
+		done
+	fi
+	if [[ ${#_check_retried_lines[@]} -gt 0 ]]; then
+		echo
+		echo "PASSED ON RETRY (failed first on a starved box, then passed; counted as passed):"
+		for ((i = 0; i < ${#_check_retried_lines[@]}; i++)); do
+			printf '  line %-5s %s\n' "${_check_retried_lines[i]}" "${_check_retried_cmds[i]}"
 		done
 	fi
 
