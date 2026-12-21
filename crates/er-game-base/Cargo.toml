@@ -19,6 +19,11 @@ name = "er_game_base"
 [features]
 default = []
 game-types = ["dep:eldenring", "dep:fromsoftware-shared"]
+# Test builds only: `ShellLogBase::Cwd` logs go to `<temp>/er-mods-rs-test-logs/` instead of the
+# current directory, which `cargo test` sets to the crate's source directory. Enabled solely from
+# `[dev-dependencies]` tables (see `log::TEST_LOG_SINK_DIR`); never from `[dependencies]`, where it
+# would reach the release DLL.
+test-log-sink = []
 
 [target.'cfg(windows)'.dependencies]
 eldenring = { path = "../../../fromsoftware-rs/crates/eldenring", optional = true }

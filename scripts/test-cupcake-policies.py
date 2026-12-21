@@ -590,6 +590,12 @@ def run_case(case: PolicyCase) -> None:
     env["ELDEN_RING_GAME_LIVE_OVERRIDE"] = ""
     env["ELDEN_RING_AGENT_RUN_OVERRIDE"] = ""
 
+    # The main_sync_state signal behind `no_work_on_stale_main` asks origin whether this
+    # checkout's local `main` is behind, so every Edit, Write and Agent case would turn on what
+    # was merged on GitHub lately. In sync by default; the guard's cases pin `behind` or
+    # `diverged` through `extra_env`, and the signal still classifies the tool call itself.
+    env["CUPCAKE_MAIN_SYNC_OVERRIDE"] = ""
+
     env.update(dict(case.extra_env))
     env["ER_OPA_BUILD_CACHE"] = str(_OPA_BUILD_CACHE_DIR)
     if _REAL_OPA:
@@ -3930,6 +3936,78 @@ def main() -> int:
             "allow-merge-when-ready-script",
             "python3 scripts/merge-when-ready.py 801 802 --repo Banon-Labs/er-mods-rs",
             True,
+        ),
+        # no_work_on_stale_main: work-starting calls are refused while local `main` is behind
+        # origin's, with the fast-forward command named; the sync itself and reads are not.
+        PolicyCase(
+            "deny-edit-while-main-is-behind",
+            "",
+            False,
+            "pull --ff-only origin main",
+            {"file_path": str(REPO_ROOT / "AGENTS.md"), "old_string": "a", "new_string": "b"},
+            include_timeout=False,
+            tool_name="Edit",
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+        ),
+        PolicyCase(
+            "deny-write-while-main-is-behind",
+            "",
+            False,
+            "is behind origin's `main`",
+            {"file_path": str(REPO_ROOT / "docs" / "stale-main-case.md"), "content": "x\n"},
+            include_timeout=False,
+            tool_name="Write",
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+        ),
+        PolicyCase(
+            "deny-agent-launch-while-main-is-behind",
+            "",
+            False,
+            "Agent launch",
+            {"description": "x", "prompt": "x"},
+            include_timeout=False,
+            tool_name="Agent",
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+        ),
+        PolicyCase(
+            "deny-worktree-add-while-main-is-behind",
+            "git worktree add .worktrees/stale-main-case -b fix/stale-main-case",
+            False,
+            "pull --ff-only origin main",
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+        ),
+        PolicyCase(
+            "deny-switch-create-while-main-has-diverged",
+            "git switch -c fix/stale-main-case",
+            False,
+            "has diverged",
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "diverged"),),
+        ),
+        PolicyCase(
+            "allow-the-sync-while-main-is-behind",
+            "git -C /home/banon/projects/er-mods-rs pull --ff-only origin main",
+            True,
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+            absent_text="is behind origin's `main`",
+        ),
+        PolicyCase(
+            "allow-ref-only-sync-while-main-is-behind",
+            "git fetch origin main:main",
+            True,
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+            absent_text="is behind origin's `main`",
+        ),
+        PolicyCase(
+            "allow-git-status-while-main-is-behind",
+            "git status --short",
+            True,
+            extra_env=(("CUPCAKE_MAIN_SYNC_OVERRIDE", "behind"),),
+        ),
+        PolicyCase(
+            "allow-worktree-add-while-main-is-current",
+            "git worktree add .worktrees/stale-main-case -b fix/stale-main-case",
+            True,
+            absent_text="is behind origin's `main`",
         ),
         # The edit itself is the evidence here: no stopped operation, no Frida log, and the
         # verdict path above cannot answer. The pair differs by one line found on neither side.

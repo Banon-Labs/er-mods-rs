@@ -310,6 +310,21 @@ or the session has an open split from `scripts/kitty-user-command.py` with `gh p
 and both remedies. Tested by `.cupcake/tests/ready_ask_needs_link_test.rego` and the
 `ready_ask_*.jsonl` fixtures in `scripts/test-cupcake-stop-guards.py`.
 
+A promise that a PR merges once the user marks it ready also says what its CI checks still have to
+do (user correction: "I marked as ready and nothing happened. You lied because CI checks didn't run
+yet"). The closer had said a `scripts/merge-when-ready.py` task merges the PR "once you mark it
+ready" while its `stage / policy` check was pending; merge-when-ready waits for ready and green
+checks, so the ready flip changed nothing the user could see. The Stop guard
+`.cupcake/policies/claude/ready_merge_needs_checks.rego` (ER-EFFECTS-READY-MERGE-NEEDS-CHECKS) over
+`.cupcake/signals/last_assistant_ready_merge_checks.sh` (`scripts/cupcake_ready_merge_checks.py
+--selftest`; `--replay` judges recent closers, `--judge '<text>'` one closer) halts a closer that
+promises such a merge without that condition. It measures each PR with `gh pr checks`: a PR whose
+checks all passed is not halted; a pending one needs the wait stated ("once its CI passes", the
+pending check named); a failed one needs the failure stated; when gh cannot answer, any statement of
+the checks will do. Tested by `.cupcake/tests/ready_merge_needs_checks_test.rego` and the
+`ready_merge_checks_*.jsonl` fixtures in `scripts/test-cupcake-stop-guards.py`, which pin the
+measurement through `CUPCAKE_PR_CHECKS_OVERRIDE`.
+
 A monitor or loop that is no longer needed is stopped first, before anything else (user directive
 2026-10-07: "any time you have a monitor that runs after you don't need it, the first thing you
 should do is stop it"). A turn may not end while a background Bash or Monitor task this session
@@ -753,6 +768,21 @@ beside the repo. So:
   resets: a dirty tree or a diverged `main` is left alone, the output says why, and the cleanup
   exits 3 (`merge-when-ready.py` exits 7). Code: `fast_forward_main` in
   `scripts/worktree-ledger.py`, tested by its `--selftest`.
+- That cleanup runs only after a merge this session makes, so a PR merged on GitHub or by another
+  session never moved local `main` (it once sat 55 commits behind origin/main while agents kept
+  starting work on it). The PreToolUse guard `.cupcake/policies/claude/no_work_on_stale_main.rego`
+  (ER-EFFECTS-NO-WORK-ON-STALE-MAIN) refuses work-starting calls while the local `main` of the
+  repository they work in lacks commits origin's `main` has: Edit, Write, MultiEdit, NotebookEdit,
+  an Agent launch, and Bash `git worktree add`, `git checkout -b`, `git switch -c` and
+  `git branch <new>`. Its message names the fast-forward-only sync (`git -C <checkout of main>
+  pull --ff-only origin main`, or `git -C <repo> fetch origin main:main` when `main` is checked
+  out nowhere), which it never refuses, nor a command that runs it before the work. A diverged
+  `main` is refused too, and the message lists how to see its own commits instead. Origin's state
+  comes from `git ls-remote origin refs/heads/main` (0.37-0.40 s measured), cached 60 s per
+  repository, plus the local `origin/main`; with no network, a timeout (3 s) or no `origin` it
+  allows. Signal `.cupcake/signals/main_sync_state.sh` over `scripts/cupcake_main_sync.py
+  --selftest`; tested by `.cupcake/tests/no_work_on_stale_main_test.rego` and the stale-main cases
+  in `scripts/test-cupcake-policies.py`.
 - Waiting for PRs to become mergeable goes through
   `python3 scripts/merge-when-ready.py <N> [<N> ...] [--repo <owner>/<name>]`, run with
   `run_in_background` (`--selftest` fakes gh). It merges each PR with `gh pr merge <N> --merge`

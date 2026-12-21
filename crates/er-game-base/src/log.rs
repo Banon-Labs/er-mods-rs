@@ -253,7 +253,7 @@ impl ShellLog {
             ShellLogBase::GameDir => game_directory_path()
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(self.file),
-            ShellLogBase::Cwd => PathBuf::from(self.file),
+            ShellLogBase::Cwd => cwd_log_path(self.file),
         }
     }
 
@@ -287,6 +287,41 @@ impl ShellLog {
             let _ = file.write_all(line.as_bytes());
         }
     }
+}
+
+// Placed after every item a release build compiles, so adding it moved no `#[track_caller]`
+// location in the shipped DLLs: rustc bakes each panic site's line into `.rdata`.
+
+/// Where a [`ShellLogBase::Cwd`] log named `file` goes in a release build: the bare name.
+#[cfg(not(any(test, feature = "test-log-sink")))]
+fn cwd_log_path(file: &str) -> PathBuf {
+    PathBuf::from(file)
+}
+
+/// Directory under [`std::env::temp_dir`] that a test build's [`ShellLogBase::Cwd`] logs go to.
+///
+/// `cargo test` runs a test binary with the crate's own directory as its current directory, so a
+/// bare name dropped the log into the source tree (`crates/er-invasion-path/er-invasion-path.log`,
+/// first line naming an `er_invasion_path-<hash>.exe` test binary).
+///
+/// Active for this crate's own tests and for any crate that turns on the `test-log-sink` feature,
+/// which every crate using `ShellLogBase::Cwd` does through its `[dev-dependencies]` (the test
+/// `every_cwd_shell_log_crate_enables_the_test_log_sink` holds them to it). Resolver 2 keeps a
+/// dev-dependency's features out of `cargo build`, so a release DLL still writes the bare name.
+///
+/// One fixed directory rather than one per process: each file in it is rotated per run by
+/// [`begin_fresh_run`] (one `.prev` kept), so it stays bounded, where a per-process directory
+/// would add one for every test run. Nothing reads these files back; concurrent test binaries
+/// sharing one costs nothing but interleaved lines in a log no test looks at.
+#[cfg(any(test, feature = "test-log-sink"))]
+pub const TEST_LOG_SINK_DIR: &str = "er-mods-rs-test-logs";
+
+/// Where a test build's [`ShellLogBase::Cwd`] log named `file` goes, creating its directory.
+#[cfg(any(test, feature = "test-log-sink"))]
+fn cwd_log_path(file: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(TEST_LOG_SINK_DIR);
+    let _ = fs::create_dir_all(&dir);
+    dir.join(file)
 }
 
 #[cfg(test)]
@@ -415,8 +450,101 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("er-a.log");
         assert_eq!(game_dir.path(), expected);
+        // A test build never resolves `Cwd` against the current directory: that is the crate's
+        // source directory under `cargo test`.
         let cwd = ShellLog::new("er-b.log", Some("er-b"), ShellLogBase::Cwd);
-        assert_eq!(cwd.path(), PathBuf::from("er-b.log"));
+        let sink = std::env::temp_dir().join(TEST_LOG_SINK_DIR);
+        assert_eq!(cwd.path(), sink.join("er-b.log"));
+        assert!(sink.is_dir(), "the sink directory was not created");
+    }
+
+    /// Every crate whose source names `ShellLogBase::Cwd` must turn on `test-log-sink` in a
+    /// `[dev-dependencies]` table, or its tests write their log into `crates/<name>/`.
+    #[test]
+    fn every_cwd_shell_log_crate_enables_the_test_log_sink() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates directory");
+        let mut users = Vec::new();
+        let mut missing = Vec::new();
+        for entry in fs::read_dir(crates).expect("read crates/") {
+            let dir = entry.expect("crates/ entry").path();
+            if dir.file_name().is_some_and(|name| name == "er-game-base") {
+                continue;
+            }
+            let src = dir.join("src");
+            if !src.is_dir() || !tree_mentions(&src, "ShellLogBase::Cwd") {
+                continue;
+            }
+            users.push(dir.clone());
+            let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+            if !dev_dependency_enables_sink(&manifest) {
+                missing.push(dir.display().to_string());
+            }
+        }
+        // The scan itself must be seeing the tree: five shells used `Cwd` when this was written.
+        assert!(
+            !users.is_empty(),
+            "found no crate using ShellLogBase::Cwd under {}",
+            crates.display()
+        );
+        assert!(
+            missing.is_empty(),
+            "these crates use ShellLogBase::Cwd but no [dev-dependencies] table enables \
+             er-game-base's \"test-log-sink\" feature, so their tests write logs into the crate \
+             directory; add `er-game-base = {{ path = \"../er-game-base\", features = \
+             [\"test-log-sink\"] }}` under [dev-dependencies] (or the matching \
+             [target.'cfg(..)'.dev-dependencies] when the log module is cfg-gated): {missing:?}"
+        );
+    }
+
+    fn tree_mentions(dir: &Path, needle: &str) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                tree_mentions(&path, needle)
+            } else {
+                path.extension().is_some_and(|ext| ext == "rs")
+                    && fs::read_to_string(&path).is_ok_and(|body| body.contains(needle))
+            }
+        })
+    }
+
+    /// True when some `[dev-dependencies]` or `[target.'..'.dev-dependencies]` table holds an
+    /// `er-game-base` entry naming `test-log-sink`.
+    fn dev_dependency_enables_sink(manifest: &str) -> bool {
+        let mut in_dev_table = false;
+        for line in manifest.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                in_dev_table = line.trim_end_matches(']').ends_with("dev-dependencies");
+            } else if in_dev_table
+                && line.starts_with("er-game-base")
+                && line.contains("\"test-log-sink\"")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn the_sink_check_reads_both_dev_dependency_table_forms() {
+        let plain = "[dependencies]\ner-game-base = { path = \"../er-game-base\" }\n\n\
+                     [dev-dependencies]\ner-game-base = { path = \"../er-game-base\", \
+                     features = [\"test-log-sink\"] }\n";
+        assert!(dev_dependency_enables_sink(plain));
+        let target = "[target.'cfg(windows)'.dev-dependencies]\ner-game-base = { path = \
+                      \"../er-game-base\", features = [\"test-log-sink\"] }\n";
+        assert!(dev_dependency_enables_sink(target));
+        // The feature on a normal dependency would reach the release DLL: not accepted.
+        let normal = "[dependencies]\ner-game-base = { path = \"../er-game-base\", \
+                      features = [\"test-log-sink\"] }\n";
+        assert!(!dev_dependency_enables_sink(normal));
+        assert!(!dev_dependency_enables_sink(""));
     }
 
     /// Each shape lands after the identity line, and a second line appends to the first.

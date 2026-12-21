@@ -55,6 +55,14 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_one_question.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_one_question.sh"'
     timeout_seconds: 5
 
+  # Does the closer promise a PR merges once the user marks it ready, without saying what its CI
+  # checks still have to do? Read by ready_merge_needs_checks (ER-EFFECTS-READY-MERGE-NEEDS-CHECKS).
+  # Registered for the timeout: it asks `gh pr checks` (and, for a PR with none, `gh api`) once per
+  # PR, in parallel, each call capped at 3 s and all of them at 6 s.
+  last_assistant_ready_merge_checks:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_ready_merge_checks.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_ready_merge_checks.sh"'
+    timeout_seconds: 10
+
   # Does the closer report finished work as uncommitted, in trees git says are dirty, without a
   # line holding only `authorize commit`? Read by uncommitted_needs_commit_ask
   # (ER-EFFECTS-UNCOMMITTED-NEEDS-COMMIT-ASK). Registered for the timeout: it runs `git status` on
@@ -85,6 +93,15 @@ signals:
   pr_title_check:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/pr_title_check.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/pr_title_check.sh"'
     timeout_seconds: 5
+
+  # Is the local `main` of the repository a work-starting call (Edit/Write, an Agent launch, a
+  # `git worktree add` or branch creation) works in behind origin's `main`? Read by
+  # no_work_on_stale_main (ER-EFFECTS-NO-WORK-ON-STALE-MAIN). Registered for the timeout: an
+  # uncached `git ls-remote origin` took 0.37-0.40 s here, capped at 3 s; the answer is cached
+  # for 60 s, and the local git reads take a few ms. The script caps itself at 5 s.
+  main_sync_state:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/main_sync_state.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/main_sync_state.sh"'
+    timeout_seconds: 6
 
   # Has the run that is up stamped the commit its branch will push? Read by teardown_must_relaunch
   # for `er-teardown.py --reason=stamped-<token>`. Registered for the timeout (its last step is
