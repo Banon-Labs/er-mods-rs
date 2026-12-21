@@ -109,6 +109,7 @@ all_denials contains decision if some decision in data.cupcake.policies.claude.n
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_stop_waiting_agent.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_subagent_monitor.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_whole_check_sh.deny
+all_denials contains decision if some decision in data.cupcake.policies.claude.no_work_on_stale_main.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.rego_must_compile.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.require_jobs_er_builds_pvp.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.require_scoped_cargo.deny
