@@ -473,6 +473,36 @@ COMMENTED_RUST.write_text(
     encoding="utf-8",
 )
 
+# A crate source for the dead-code deletion cases. The unreferenced name is assembled here, never
+# spelled, because the reader searches every tracked file for it and this file is one of them.
+_DEAD_FIXTURE_DIR = Path(
+    tempfile.mkdtemp(prefix="cupcake-policy-regression-dead-", dir=REPO_ROOT / "target")
+)
+atexit.register(shutil.rmtree, _DEAD_FIXTURE_DIR, True)
+DEAD_RUST = _DEAD_FIXTURE_DIR / "crates" / "er-policy-dead" / "src" / "lib.rs"
+DEAD_RUST.parent.mkdir(parents=True)
+DEAD_NAME = "_".join(["NOBODY", "READS", "THIS", "POLICY", "FIXTURE"])
+DEAD_ITEM = f"/// Unreferenced.\npub const {DEAD_NAME}: u32 = 0x10;\n"
+DEAD_STATEMENT = "        assert_eq!(1 + 1, 2);\n"
+DEAD_RUST.write_text(
+    f"{DEAD_ITEM}\n"
+    "pub const READ: u32 = 2;\n"
+    "\n"
+    "pub fn reader() -> u32 {\n"
+    "    READ\n"
+    "}\n"
+    "\n"
+    "#[cfg(test)]\n"
+    "mod tests {\n"
+    "    #[test]\n"
+    "    fn checks() {\n"
+    "        assert_eq!(super::reader(), 2);\n"
+    f"{DEAD_STATEMENT}"
+    "    }\n"
+    "}\n",
+    encoding="utf-8",
+)
+
 # The conflict in `crates/er-npc-summons/src/addr.rs` whose resolution an Edit was refused for on
 # 2026-10-13. The Frida gate admits a resolution built only from the two sides' lines, decided from
 # the edit alone, so these cases need no stopped operation on disk.
@@ -1621,10 +1651,22 @@ def main() -> int:
         #
         # Allowed on purpose. If one goes red the rule got stronger: flip the pin, never delete it.
         #
-        # 1. A payload the decomposition cannot read: an opaque variable names no path, and
-        #    failing closed would deny every `bash -c "$VAR"`.
-        PolicyCase("known-open-opaque-wrapper-payload", "bash -c $CMD", True),
-        PolicyCase("known-open-substituted-wrapper-payload", "bash -c $(echo hi)", True),
+        # 1. A payload the decomposition cannot read was allowed here. It is closed now: the
+        #    Frida gate refuses a program the shell computes (`bash -c $CMD` runs whatever `CMD`
+        #    holds, as `eval "$line"` does), after an agent edited crate sources through a
+        #    `while ... eval ...` loop.
+        PolicyCase(
+            "deny-opaque-wrapper-payload",
+            "bash -c $CMD",
+            False,
+            "computes at run time",
+        ),
+        PolicyCase(
+            "deny-substituted-wrapper-payload",
+            "bash -c $(echo hi)",
+            False,
+            "computes at run time",
+        ),
         # 2. Three levels of escaped nesting: escaped quotes are stripped before the split, so the
         #    innermost payload never becomes a text of its own. The decomposition terminates.
         PolicyCase(
@@ -1976,11 +2018,15 @@ def main() -> int:
             False,
             "cannot read",
         ),
-        # ... but an opaque wrapper outside the guard's jurisdiction is noise.
+        # ... but an opaque wrapper outside the git guards' jurisdiction is noise to them. The
+        # Frida gate refuses it as a program the shell computes, so the case asserts the git
+        # guards stay quiet.
         PolicyCase(
-            "allow-unreadable-wrapper-payload-unrelated-to-git",
+            "git-guards-quiet-on-unreadable-wrapper-payload-unrelated-to-git",
             "bash -c $BUILD_CMD",
-            True,
+            False,
+            "computes at run time",
+            absent_text="cannot read",
         ),
         # Siblings that shared the same anchor construction.
         PolicyCase(
@@ -3749,6 +3795,37 @@ def main() -> int:
             "cat > crates/er-title-flow/Cargo.toml <<'EOF'\n[package]\nEOF",
             True,
         ),
+        # The escape an agent walked through: `sed -i` on crate sources from inside a
+        # `while ... eval ...` loop, allowed while an Edit of the same crate was refused.
+        PolicyCase(
+            "deny-bash-while-eval-sed-loop-over-crate-sources",
+            "ls crates/er-quickload/src/*.rs | while read f; do eval \"sed -i 's/a/b/' $f\"; done",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "deny-bash-while-eval-sed-loop-naming-no-crate",
+            "while read f; do eval \"sed -i 's/a/b/' $f\"; done < /tmp/list",
+            False,
+            "whether or not the command names a crate",
+        ),
+        PolicyCase(
+            "deny-bash-plain-sed-in-place-on-a-crate-file",
+            "sed -i 's/a/b/' crates/er-quickload/src/lib.rs",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "allow-bash-sed-read-of-a-crate-file",
+            "sed -n '1,5p' crates/er-quickload/src/lib.rs",
+            True,
+        ),
+        PolicyCase("allow-bash-cargo-test-of-a-crate", "cargo test -p er-quickload", True),
+        PolicyCase(
+            "allow-bash-sed-in-place-outside-crates",
+            "sed -i 's/a/b/' scripts/cupcake-sed-fixture.py",
+            True,
+        ),
     ])
 
     # --- an edit that changes only Rust comments ---------------------------------------------
@@ -3803,6 +3880,46 @@ def main() -> int:
             },
             include_timeout=False,
             tool_name="Edit",
+        ),
+    ])
+
+    # --- an edit that only deletes items nothing references -----------------------------------
+    #
+    # The real reader judges `DEAD_RUST` and searches the tracked tree; the Frida log is absent, so
+    # only a dead-code verdict opens the gate, and a refusal names why.
+    def dead_edit(name: str, old: str, new: str, allowed: bool, reason: str = "") -> PolicyCase:
+        return PolicyCase(
+            name,
+            "",
+            allowed,
+            reason,
+            extra_tool_input={"file_path": str(DEAD_RUST), "old_string": old, "new_string": new},
+            include_timeout=False,
+            tool_name="Edit",
+        )
+
+    cases.extend([
+        dead_edit("allow-edit-deleting-an-unreferenced-const", DEAD_ITEM, "", True),
+        dead_edit(
+            "deny-edit-deleting-a-const-still-referenced",
+            "pub const READ: u32 = 2;\n",
+            "",
+            False,
+            "`READ` is still referenced",
+        ),
+        dead_edit(
+            "deny-edit-deleting-an-unreferenced-const-and-adding-a-line",
+            DEAD_ITEM,
+            "pub const OTHER: u32 = 0x10;\n",
+            False,
+            "adds or changes a non-blank line",
+        ),
+        dead_edit(
+            "deny-edit-deleting-a-statement-from-a-test-fn-body",
+            DEAD_STATEMENT,
+            "",
+            False,
+            "not whole items",
         ),
     ])
 
