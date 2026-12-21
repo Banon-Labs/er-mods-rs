@@ -465,11 +465,18 @@ tool_name := commands.tool_name(input)
 #   * `xargs <writer>` and `find ... -exec <writer>` / `-delete` write paths the command
 #     never spells at all.
 # When the guard cannot reduce a written word to literal paths -- a substitution, a
-# variable it cannot see assigned, a `cd` into one -- it refuses whenever the command
-# names `crates` or `.rs` anywhere, unless the word ends in a literal extension that is
-# not `.rs`: `> $S/build.log` cannot be a crate source whatever `S` holds. That is the
-# fail-closed direction this file takes everywhere else; the way through is to spell the
-# path, or to assign it from a literal in the same command.
+# variable it cannot see assigned, a `cd` into one -- it refuses, unless the word ends in
+# a literal extension that is not `.rs`: `> $S/build.log` cannot be a crate source
+# whatever `S` holds. A redirect's target is refused only when the command names `crates`
+# or `.rs` anywhere; a word a writing program is handed (`sed -i`, `tee`, `cp`, `rm`, a
+# writer behind `xargs`, `find -exec` or `eval`) is refused whatever the command names,
+# and so is a program whose own name the shell computes (`$V -i ...`, `eval "$line"`).
+# That second half closed an escape an agent walked through: `sed -i` over files of
+# `crates/er-quickload/src` from inside a `while ... eval ...` loop was let through while
+# the Edit tool was refused for the same crate. `for NAME in <literal words>` binds NAME
+# to those words, so a loop over spelled paths is read like the paths themselves. That is
+# the fail-closed direction this file takes everywhere else; the way through is to spell
+# the path, or to bind it from a literal in the same command.
 #
 # RESIDUE, stated rather than hidden. These write paths are invisible here and none is
 # closed by pretending otherwise:
@@ -478,9 +485,11 @@ tool_name := commands.tool_name(input)
 #   * `cargo fmt` / `cargo clippy --fix`, which rewrite sources while naming none;
 #   * a committed `python3 scripts/<name>.py` that writes a crate source, which the
 #     sibling `bash_no_python_file_write` exempts by design;
-#   * an indirect write in a command that names neither `crates` nor `.rs` --
-#     `for f in $(git diff --name-only); do sed -i ... $f; done` -- because refusing every
-#     computed destination would refuse every `> $LOG` in the repo;
+#   * a redirect to a computed target in a command that names neither `crates` nor `.rs`
+#     -- `while read f; do cat /tmp/new > $f; done < list` -- because refusing every
+#     computed redirect would refuse every `> "$LOG"` in the repo;
+#   * a script file run by `bash <file>`, `source` or `.`, whose contents are not in the
+#     command;
 #   * a writer started from inside `$(...)`, whose program sits behind an assignment word;
 #   * a heredoc body the shared decomposition keeps as typed (see "A heredoc body is data"
 #     in `.cupcake/system/commands.rego`), which arrives welded to the line that opens it,
@@ -528,6 +537,10 @@ stands_before_program(words, j) if commands.command_slot_wrapper_at(words, j)
 stands_before_program(words, j) if words[j] in {"{", "!", "if", "elif", "while", "until", "time"}
 
 stands_before_program(words, j) if program_named(words[j], "xargs")
+
+# `eval sed -i s/a/b/ $f` runs `sed`: unquoted, `eval` is not unwrapped by the shared reading, and
+# it used to stand as the program here, so the editor behind it was never seen.
+stands_before_program(words, j) if words[j] == "eval"
 
 stands_before_program(words, j) if {
 	j > 0
@@ -921,11 +934,11 @@ expands(word) if {
 # functions below as an argument rather than read by them, so no rule is read from inside a loop
 # over words. The written words are deduplicated before any of them is resolved, so a word that
 # a heredoc repeats a thousand times is resolved once.
-resolution_base := {"assigned": assigned_values, "bare": command_words}
+resolution_base := {"assigned": bound_values, "bare": bare_words}
 
 resolution := {
-	"assigned": assigned_values,
-	"bare": command_words,
+	"assigned": bound_values,
+	"bare": bare_words,
 	"directories": literal_directories,
 	"unresolved_directory": directory_unresolved,
 	"cwd": object.get(input, "cwd", ""),
@@ -1005,6 +1018,41 @@ assigned_values contains [name, value] if {
 command_words contains word if {
 	some _, facts in segment_facts
 	some word in facts.words
+}
+
+# The values a name can hold: every literal assignment, and every word of a `for NAME in ...`
+# list. `for f in crates/x/src/*.rs; do sed -i ... $f; done` writes `crates/x/src/*.rs`, which is
+# a crate path as written, and `for f in scripts/a.py scripts/b.py` writes two files that are not.
+# A list word the shell computes (`$(git diff --name-only)`, `"$@"`) is not a literal, so the name
+# stays unresolved, as it does when nothing binds it.
+bound_values := assigned_values | loop_values
+
+loop_values contains [name, value] if {
+	some _, facts in segment_facts
+	words := facts.words
+	some j, word in words
+	word == "for"
+	words[j + 2] == "in"
+	name := words[j + 1]
+	shell_name(name)
+	ends := [k | some k, w in words; k > j + 2; w in {"do", ";", "do;"}]
+	end := min(array.concat(ends, [count(words)]))
+	some value in array.slice(words, j + 3, end)
+}
+
+# Every word except a `for` loop's name, which the loop binds from its list. A name that also
+# stands bare anywhere else -- `read NAME`, a second `for NAME` with no `in` -- takes values the
+# command does not spell, and stays unresolved.
+bare_words contains word if {
+	some _, facts in segment_facts
+	some j, word in facts.words
+	not for_binder(facts.words, j)
+}
+
+for_binder(words, j) if {
+	j > 0
+	words[j - 1] == "for"
+	words[j + 1] == "in"
 }
 
 # A value the shell takes as written: no expansion, and quotes only as one pair around it. A
@@ -1118,7 +1166,8 @@ worth_reading(word) if {
 
 # ---------------------------------------------------------------------------
 # What the command writes, as `[kind, target]` pairs: `crate` for a `crates/**/*.rs` path,
-# `unresolved` for a destination the guard cannot reduce to literal paths.
+# `unresolved` for a redirect target the guard cannot reduce to literal paths, and
+# `unresolved-writer` for such a path handed to a writing program, or a computed program.
 
 # Every distinct word the command writes. A set, so a word repeated a thousand times in a
 # heredoc is resolved once.
@@ -1132,6 +1181,38 @@ written_words contains word if {
 	not script_word(info, words, index)
 }
 
+# The written words a program writes because it was handed them -- an in-place editor's files,
+# `tee`'s, a copy's destination, what `rm` and `mv` remove -- as opposed to a redirect's target.
+# An unresolved one of these is refused whatever else the command names: an agent that runs
+# `sed -i` over `$f` in a `while read f` loop, through `eval`, is editing files it chose, and the
+# guard cannot show that none is a crate source. A redirect stays gated on the command naming a
+# crate or a Rust file (see `finding_applies`), because `> "$LOG"` is in half the repo's commands
+# and a redirect writes a program's output, not the file an edit was aimed at.
+written_by_program contains word if {
+	some _, facts in segment_facts
+	words := facts.words
+	info := facts.info
+	some index, word in words
+	worth_reading(word)
+	writes_at(info, words, index)
+	not redirect_at(words, index)
+	not info.base == "tee"
+	not script_word(info, words, index)
+}
+
+# `tee` is left with the redirects: like `>`, it writes a program's output, and `| tee "$LOG"`
+# is how this repo keeps a log of a run.
+redirect_at(words, index) if redirect_word(words[index])
+
+redirect_at(words, index) if {
+	index > 0
+	redirect_token(words[index - 1])
+}
+
+unresolved_kind(word) := "unresolved-writer" if {
+	word in written_by_program
+} else := "unresolved"
+
 # Measured in place against HEAD `1a4a8b09` on 2026-10-15, the longest command of four heredoc
 # and payload shapes that still evaluates moved from 1,057 / 60 / 1,750 / 360 lines to
 # 1,016 / 60 / 1,563 / 360 with this change and the two beside it. Before reshaping these rules,
@@ -1139,20 +1220,21 @@ written_words contains word if {
 bash_findings contains finding if {
 	context := resolution
 	some word in written_words
-	some finding in word_findings(word, context)
+	some finding in word_findings(word, unresolved_kind(word), context)
 }
 
 # A word the guard can reduce to literal paths yields each crate path among them, and, after a
 # `cd` it cannot follow, each relative one that could be Rust. A word it cannot reduce yields
-# itself, unless its extension rules Rust out.
-word_findings(word, context) := found if {
+# itself, unless its extension rules Rust out. `kind` is what an unresolved finding is called:
+# `unresolved-writer` for a word a program writes, `unresolved` for a redirect's target.
+word_findings(word, kind, context) := found if {
 	forms := literal_forms(word, context)
 	crate_paths := {["crate", path] |
 		some form in forms
 		some path in placed(form, context)
 		crate_rust_path(path)
 	}
-	relative := {["unresolved", form] |
+	relative := {[kind, form] |
 		context.unresolved_directory
 		some form in forms
 		not absolute(form)
@@ -1161,7 +1243,7 @@ word_findings(word, context) := found if {
 	found := crate_paths | relative
 } else := found if {
 	target := target_text(word)
-	found := {["unresolved", target] | not provably_not_rust(target)}
+	found := {[kind, target] | not provably_not_rust(target)}
 }
 
 # `cp`, `mv`, `ln`, `rsync` and `install` into a directory write the source's own name there:
@@ -1207,14 +1289,14 @@ basename(path) := parts[count(parts) - 1] if {
 }
 
 # Writes whose paths the command never spells.
-bash_findings contains ["unresolved", "<the paths xargs reads from its input>"] if {
+bash_findings contains ["unresolved-writer", "<the paths xargs reads from its input>"] if {
 	some _, facts in segment_facts
 	some word in array.slice(facts.words, 0, facts.info.start)
 	program_named(word, "xargs")
 	writes_given_paths(facts.info)
 }
 
-bash_findings contains ["unresolved", "<the paths find hands to -exec>"] if {
+bash_findings contains [find_kind(facts.words, facts.info.start), "<the paths find hands to -exec>"] if {
 	some _, facts in segment_facts
 	facts.info.base == "find"
 	some j, word in facts.words
@@ -1222,10 +1304,76 @@ bash_findings contains ["unresolved", "<the paths find hands to -exec>"] if {
 	writes_given_paths(segment_info(array.slice(facts.words, j + 1, count(facts.words))))
 }
 
-bash_findings contains ["unresolved", "<the paths find -delete removes>"] if {
+bash_findings contains [find_kind(facts.words, facts.info.start), "<the paths find -delete removes>"] if {
 	some _, facts in segment_facts
 	facts.info.base == "find"
 	"-delete" in facts.words
+}
+
+# A `find` that writes is refused like any other writer of paths it was not handed literally,
+# unless every directory it starts from is spelled and can hold no crate source: a literal that
+# does not name `crates` and is not the working directory or above it. `find . -type f -exec
+# sed -i ... {} +` names neither `crates` nor `.rs` and rewrites them all; `find target -name
+# '*.d' -delete` and `find /tmp/x -delete` cannot reach a crate. A relative start is read against
+# the session's working directory, so it is trusted only when the command moves into no other.
+#
+# Residue: a relative start that is a directory above the crates from where the session stands
+# (`find er-mods-rs ...` from `~/projects`) passes. The cwd would have to be resolved against the
+# checkout to see it, which this file does nowhere else.
+find_kind(words, start) := "unresolved" if {
+	starts := find_start_paths(words, start)
+	count(starts) > 0
+	every path in starts {
+		find_start_cannot_hold_crates(target_text(path))
+	}
+	count(directory_operands) == 0
+} else := "unresolved-writer"
+
+find_start_cannot_hold_crates(path) if {
+	not expands(path)
+	not contains(path, "crates")
+	not contains(path, "*")
+	not path in {".", "./", "..", "../", "/", "~", "~/"}
+	not contains(concat("", ["/", path, "/"]), "/../")
+	not contains(concat("", ["/", path, "/"]), "/./")
+	find_start_placed_away(path)
+}
+
+find_start_placed_away(path) if startswith(path, "/tmp/")
+
+find_start_placed_away(path) if {
+	not startswith(path, "/")
+	not startswith(path, "~")
+	not contains(concat("", [object.get(input, "cwd", ""), "/"]), "/crates/")
+}
+
+find_start_paths(words, start) := array.slice(words, start + 1, end) if {
+	ends := [k |
+		some k, word in words
+		k > start
+		find_expression_word(word)
+	]
+	end := min(array.concat(ends, [count(words)]))
+}
+
+find_expression_word(word) if startswith(word, "-")
+
+find_expression_word(word) if startswith(word, "(")
+
+find_expression_word(word) if startswith(word, "\\(")
+
+find_expression_word("!")
+
+# A program the shell computes: `V=sed; $V -i ... $f`, `eval "$line"`, `bash -c "$cmd"`, whose
+# payload the shared reading unwraps to a segment whose program is a variable. What it is, and so
+# whether it writes, is decided at run time, so it is refused whatever the command names. A
+# program whose directory is computed and whose name is spelled (`$HOME/.local/bin/bd`,
+# `python3 "$W/scripts/x.py"`) is still read by that name, as every rule above reads it.
+bash_findings contains ["unresolved-writer", concat("", ["<the program `", target_text(program), "` computes at run time>"])] if {
+	some _, facts in segment_facts
+	facts.info.start < count(facts.words)
+	program := trim_left(facts.words[facts.info.start], "(")
+	expands(basename(program))
 }
 
 # The unresolved rule only fires when the command names a crate or a Rust file somewhere, so a
@@ -1413,6 +1561,8 @@ finding_applies("crate", _)
 
 finding_applies("unresolved", true)
 
+finding_applies("unresolved-writer", _)
+
 command_names_crates_or_rust if {
 	names_crates_or_rust
 } else := false
@@ -1420,6 +1570,10 @@ command_names_crates_or_rust if {
 said_for("crate") := written_crate_path_said
 
 said_for("unresolved") := unresolved_write_said
+
+said_for("unresolved-writer") := unresolved_writer_said
+
+unresolved_writer_said := "\n\nThis command runs a program that writes the files it is handed -- `sed -i`, `perl -i`, `tee`, `cp`, `mv`, `rm`, a `git checkout --`, or a writer behind `xargs`, `find -exec` or `eval` -- on paths the shell computes at run time: a `while read` variable, a substitution, an `eval` payload, input fed through `xargs`, or a program name held in a variable. The guard cannot show that none of them is a `crates/**/*.rs` source, so it refuses whether or not the command names a crate: an agent once edited `crates/er-quickload/src` with `sed -i` inside a `while ... eval ...` loop while the Edit tool was refused for the same files. Spell the paths, or bind them from literals in the same command (`F=scripts/x.py; sed -i ... $F`, `for f in scripts/a.py scripts/b.py; do sed -i ... $f; done`), and the guard reads them like any other. A path whose extension is literal and not `.rs` (`$D/notes.md`) is never refused.\n\nUnresolved destination: "
 
 written_crate_path_said := "\n\nThis is the Bash spelling of the same edit. A `sed -i`, a `> file`, a `tee`, a `cp` or a `git checkout --` writes the file exactly as the Edit tool does, and until 2026-09-22 this rule could not see any of them because it read `tool_input.file_path` and a Bash call has none.\n\nTarget: "
 

@@ -1621,10 +1621,22 @@ def main() -> int:
         #
         # Allowed on purpose. If one goes red the rule got stronger: flip the pin, never delete it.
         #
-        # 1. A payload the decomposition cannot read: an opaque variable names no path, and
-        #    failing closed would deny every `bash -c "$VAR"`.
-        PolicyCase("known-open-opaque-wrapper-payload", "bash -c $CMD", True),
-        PolicyCase("known-open-substituted-wrapper-payload", "bash -c $(echo hi)", True),
+        # 1. A payload the decomposition cannot read was allowed here. It is closed now: the
+        #    Frida gate refuses a program the shell computes (`bash -c $CMD` runs whatever `CMD`
+        #    holds, as `eval "$line"` does), after an agent edited crate sources through a
+        #    `while ... eval ...` loop.
+        PolicyCase(
+            "deny-opaque-wrapper-payload",
+            "bash -c $CMD",
+            False,
+            "computes at run time",
+        ),
+        PolicyCase(
+            "deny-substituted-wrapper-payload",
+            "bash -c $(echo hi)",
+            False,
+            "computes at run time",
+        ),
         # 2. Three levels of escaped nesting: escaped quotes are stripped before the split, so the
         #    innermost payload never becomes a text of its own. The decomposition terminates.
         PolicyCase(
@@ -1976,11 +1988,15 @@ def main() -> int:
             False,
             "cannot read",
         ),
-        # ... but an opaque wrapper outside the guard's jurisdiction is noise.
+        # ... but an opaque wrapper outside the git guards' jurisdiction is noise to them. The
+        # Frida gate refuses it as a program the shell computes, so the case asserts the git
+        # guards stay quiet.
         PolicyCase(
-            "allow-unreadable-wrapper-payload-unrelated-to-git",
+            "git-guards-quiet-on-unreadable-wrapper-payload-unrelated-to-git",
             "bash -c $BUILD_CMD",
-            True,
+            False,
+            "computes at run time",
+            absent_text="cannot read",
         ),
         # Siblings that shared the same anchor construction.
         PolicyCase(
@@ -3747,6 +3763,37 @@ def main() -> int:
         PolicyCase(
             "allow-bash-write-of-a-non-rust-file-under-crates",
             "cat > crates/er-title-flow/Cargo.toml <<'EOF'\n[package]\nEOF",
+            True,
+        ),
+        # The escape an agent walked through: `sed -i` on crate sources from inside a
+        # `while ... eval ...` loop, allowed while an Edit of the same crate was refused.
+        PolicyCase(
+            "deny-bash-while-eval-sed-loop-over-crate-sources",
+            "ls crates/er-quickload/src/*.rs | while read f; do eval \"sed -i 's/a/b/' $f\"; done",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "deny-bash-while-eval-sed-loop-naming-no-crate",
+            "while read f; do eval \"sed -i 's/a/b/' $f\"; done < /tmp/list",
+            False,
+            "whether or not the command names a crate",
+        ),
+        PolicyCase(
+            "deny-bash-plain-sed-in-place-on-a-crate-file",
+            "sed -i 's/a/b/' crates/er-quickload/src/lib.rs",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "allow-bash-sed-read-of-a-crate-file",
+            "sed -n '1,5p' crates/er-quickload/src/lib.rs",
+            True,
+        ),
+        PolicyCase("allow-bash-cargo-test-of-a-crate", "cargo test -p er-quickload", True),
+        PolicyCase(
+            "allow-bash-sed-in-place-outside-crates",
+            "sed -i 's/a/b/' scripts/cupcake-sed-fixture.py",
             True,
         ),
     ])

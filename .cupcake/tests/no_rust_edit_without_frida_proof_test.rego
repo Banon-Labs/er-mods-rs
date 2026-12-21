@@ -898,6 +898,75 @@ test_allow_an_unresolved_log_in_a_command_naming_no_rust if {
 	not denied(bash_event("find target -name '*.d' -delete", UNPROVEN_NOTHING))
 }
 
+# --- paths and programs the shell computes, refused whatever the command names -------------
+#
+# An agent ran `sed -i` over files of `crates/er-quickload/src` from inside a `while ... eval ...`
+# loop and was let through, while an Edit of the same crate was refused `spent-by-commit`. A
+# writing program handed a path the guard cannot resolve is refused even when the command never
+# spells `crates` or `.rs`: the list it reads can hold anything.
+test_deny_the_while_eval_sed_loop if {
+	denied(bash_event(`while read f; do eval "sed -i 's/a/b/' $f"; done < /tmp/list`, UNPROVEN_SPENT))
+	denied(bash_event(`ls crates/er-quickload/src/*.rs | while read f; do eval "sed -i 's/a/b/' $f"; done`, UNPROVEN_SPENT))
+	denied(bash_event("while read f; do eval sed -i s/a/b/ $f; done < <(ls crates/er-quickload/src/*.rs)", UNPROVEN_SPENT))
+}
+
+test_deny_a_program_the_shell_computes if {
+	denied(bash_event(`while IFS= read -r line; do eval "$line"; done < /tmp/edits.sh`, UNPROVEN_SPENT))
+	denied(bash_event(`cmd='sed -i s/a/b/'; for f in crates/er-quickload/src/a.rs; do eval "$cmd $f"; done`, UNPROVEN_SPENT))
+	denied(bash_event("V=sed; $V -i s/a/b/ crates/er-quickload/src/lib.rs", UNPROVEN_SPENT))
+	denied(bash_event(`bash -c "$CMD"`, UNPROVEN_SPENT))
+}
+
+test_deny_writers_of_computed_paths_naming_no_crate if {
+	denied(bash_event("sed -i 's/a/b/' $(git diff --name-only)", UNPROVEN_SPENT))
+	denied(bash_event("cat /tmp/list | xargs sed -i 's/a/b/'", UNPROVEN_SPENT))
+	denied(bash_event("find . -type f -exec sed -i s/a/b/ {} +", UNPROVEN_SPENT))
+	denied(bash_event(`while read f; do perl -pi -e 's/a/b/' "$f"; done < /tmp/list`, UNPROVEN_SPENT))
+	denied(bash_event(`while read f; do rm -f "$f"; done < /tmp/list`, UNPROVEN_SPENT))
+}
+
+test_deny_a_plain_sed_in_place_on_a_crate_file if {
+	denied(bash_event("sed -i 's/a/b/' crates/er-quickload/src/lib.rs", UNPROVEN_SPENT))
+}
+
+test_the_computed_writer_refusal_says_what_it_could_not_follow if {
+	# One refusal per thing it could not follow; the one for `$f` names it.
+	some decision in guard.deny with input as bash_event(`while read f; do sed -i 's/a/b/' $f; done < /tmp/list`, UNPROVEN_SPENT)
+	decision.rule_id == RULE
+	contains(decision.reason, "Unresolved destination: $f")
+	contains(decision.reason, "whether or not the command names a crate")
+}
+
+# A loop over spelled paths binds its variable to them, so it is read like the paths.
+test_a_for_loop_over_literal_paths_is_read_as_those_paths if {
+	not denied(bash_event("for f in scripts/a.py scripts/b.py; do sed -i 's/a/b/' $f; done", UNPROVEN_SPENT))
+	denied(bash_event("for f in crates/er-quickload/src/*.rs; do sed -i 's/a/b/' $f; done", UNPROVEN_SPENT))
+	denied(bash_event("for f in scripts/a.py crates/er-quickload/src/lib.rs; do sed -i 's/a/b/' $f; done", UNPROVEN_SPENT))
+	denied(bash_event("for f in $(git ls-files); do sed -i 's/a/b/' $f; done", UNPROVEN_SPENT))
+}
+
+# Reads, builds, tests and writes outside crates stay allowed.
+test_allow_reads_and_non_crate_writes_beside_the_computed_writer_gate if {
+	not denied(bash_event("sed -n '1,5p' crates/er-quickload/src/lib.rs", UNPROVEN_SPENT))
+	not denied(bash_event("cargo test -p er-quickload", UNPROVEN_SPENT))
+	not denied(bash_event("cargo check -p er-quickload 2>&1 | tail -5", UNPROVEN_SPENT))
+	not denied(bash_event("grep -rn foo crates/er-quickload/src", UNPROVEN_SPENT))
+	not denied(bash_event("cat crates/er-quickload/src/lib.rs", UNPROVEN_SPENT))
+	not denied(bash_event("sed -i 's/a/b/' scripts/foo.py", UNPROVEN_SPENT))
+	not denied(bash_event("$HOME/.local/bin/bd ready", UNPROVEN_SPENT))
+	not denied(bash_event(`python3 "$W/scripts/x.py" --selftest`, UNPROVEN_SPENT))
+	not denied(bash_event(`while read f; do sed -i 's/a/b/' "$f.md"; done < /tmp/list`, UNPROVEN_SPENT))
+	not denied(bash_event("find /tmp/x -name '*.log' -delete", UNPROVEN_SPENT))
+}
+
+# A `find` that writes is trusted only from starts that cannot hold a crate source.
+test_deny_a_find_writer_from_a_start_that_can_hold_crates if {
+	denied(bash_event("find . -name '*.orig' -delete", UNPROVEN_SPENT))
+	denied(bash_event("find $D -name '*.orig' -delete", UNPROVEN_SPENT))
+	denied(bash_event("cd /x && find target -delete", UNPROVEN_SPENT))
+	denied(bash_event_in("find src -name '*.orig' -delete", UNPROVEN_SPENT, THEME_SRC))
+}
+
 # A `$` in an editor's script is a regex anchor or a value, not a destination.
 test_allow_an_editor_script_with_a_dollar if {
 	not denied(bash_event(`sed -i "s/$OLD/$NEW/" scripts/x.py; ls crates/`, UNPROVEN_NOTHING))
