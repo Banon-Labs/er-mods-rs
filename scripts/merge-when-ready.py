@@ -25,7 +25,7 @@ later:
     2  bad arguments, or `gh` could not read a PR five rounds in a row
     3  a PR conflicts with its base (`mergeable` `CONFLICTING` or `mergeStateStatus` `DIRTY`)
     4  a check failed or was cancelled
-    5  `gh pr merge` refused
+    5  `gh pr merge` refused (a "Base branch was modified" refusal only after its bounded retries)
     6  every PR is merged or closed, but a cleanup kept a worktree (its output says why)
     7  every PR is merged or closed and no worktree was kept, but the cleanup could not
        fast-forward the local `main` to origin/main (dirty or diverged; its output says why)
@@ -35,6 +35,13 @@ The last line it prints names the PR and the reason. A hand-written `while`/`unt
 exited, so nothing woke the agent; the PreToolUse guard
 `.cupcake/policies/claude/no_gh_pr_merge_loop.rego` (`ER-EFFECTS-NO-GH-PR-MERGE-LOOP`) now refuses
 such a loop and names this script.
+
+One refusal is retried: GitHub's "Base branch was modified", which it returns when main moved
+between the PR's mergeability check and the merge (another merge landed seconds earlier, and a PR
+with no conflict stopped this way). That PR waits for the next round, where it is read again and
+must still be open, mergeable and green before the merge is tried again. The retry is bounded by
+`MAX_BASE_MODIFIED_RETRIES` per PR, after which it stops with exit 5 like any other refusal, so it
+cannot become the endless loop above. Every other refusal stops at once.
 """
 from __future__ import annotations
 
@@ -61,6 +68,9 @@ EXIT_MAIN_STALE = 7
 CLEANUP_MAIN_STALE = 3
 
 MAX_READ_FAILURES = 5
+#: Retries of a merge GitHub refused only because the base branch moved under it.
+MAX_BASE_MODIFIED_RETRIES = 3
+BASE_MODIFIED = "base branch was modified"
 GREEN_BUCKETS = {"pass", "skipping"}
 RED_BUCKETS = {"fail", "cancel"}
 
@@ -88,6 +98,7 @@ class Merger:
     out: Callable[[str], None] = field(default=lambda line: print(line, flush=True))
     open_prs: list[int] = field(init=False)
     failures: dict[int, int] = field(init=False, default_factory=dict)
+    base_retries: dict[int, int] = field(init=False, default_factory=dict)
     last_note: dict[int, str] = field(init=False, default_factory=dict)
     cleanup_kept: list[int] = field(init=False, default_factory=list)
     main_stale: list[int] = field(init=False, default_factory=list)
@@ -231,6 +242,17 @@ class Merger:
         rc, so, se = self.run(self.gh("pr", "merge", str(pr), "--merge"))
         if rc != 0:
             why = (se.strip() or so.strip() or f"exit {rc}").splitlines()[-1]
+            if BASE_MODIFIED in (se + so).lower():
+                tries = self.base_retries.get(pr, 0) + 1
+                self.base_retries[pr] = tries
+                if tries <= MAX_BASE_MODIFIED_RETRIES:
+                    # Not note(): each refusal is its own event and must be printed.
+                    self.out(f"PR #{pr}: gh pr merge refused because the base branch moved "
+                             f"({tries}/{MAX_BASE_MODIFIED_RETRIES}); re-checking next round: {why}")
+                    return None
+                self.out(f"STOP PR #{pr}: gh pr merge refused {tries} times because the base "
+                         f"branch moved: {why}")
+                return EXIT_REFUSED
             self.out(f"STOP PR #{pr}: gh pr merge refused: {why}")
             return EXIT_REFUSED
         self.out(f"PR #{pr}: merged by this script")
@@ -268,15 +290,15 @@ class FakeGh:
     """Answers `gh pr view/checks/merge` and the cleanup call from scripted per-PR timelines.
 
     `views[pr]` is a list of `gh pr view` JSON objects, one per read (the last repeats); `checks`
-    likewise; `merge[pr]` is the (rc, stderr) `gh pr merge` returns. A merge that succeeds makes
-    later reads say `MERGED`."""
+    likewise; `merge[pr]` is the (rc, stderr) `gh pr merge` returns, or a list of them, one per
+    call (the last repeats). A merge that succeeds makes later reads say `MERGED`."""
 
     def __init__(self, views, checks=None, merge=None, cleanup_rc=0, workflows=(0, "3"),
                  origin=(0, "git@github.com:Banon-Labs/er-mods-rs.git\n")):
         self.origin = origin  # (rc, stdout) of `git remote get-url origin`
         self.views = {k: list(v) for k, v in views.items()}
         self.checks = {k: list(v) for k, v in (checks or {}).items()}
-        self.merge = merge or {}
+        self.merge = {k: list(v) if isinstance(v, list) else [v] for k, v in (merge or {}).items()}
         self.cleanup_rc = cleanup_rc
         self.workflows = workflows  # (rc, stdout) of `gh api .../actions/workflows --jq .total_count`
         self.calls: list[list[str]] = []
@@ -310,7 +332,7 @@ class FakeGh:
                 return 1, "", "no checks reported on the 'x' branch"
             return 0, json.dumps(self._next(seq)), ""
         if verb == "merge":
-            rc, err = self.merge.get(pr, (0, ""))
+            rc, err = self._next(self.merge[pr]) if pr in self.merge else (0, "")
             if rc == 0:
                 self.merged.add(pr)
             return rc, "", err
@@ -393,6 +415,50 @@ def selftest() -> int:
     check("refused merge gets no cleanup", not cleanups(fake), fake.calls)
     check("--repo reaches gh", all(c[-2:] == ["--repo", "Banon-Labs/er-mods-rs"]
                                    for c in fake.calls if c[0] == "gh"), fake.calls)
+
+    # Main moved between the mergeability check and the merge (another merge landed seconds
+    # earlier); the exact gh message. It waits a round, is read again, and merges.
+    moved = "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)"
+    fake = FakeGh({30: [_open()]}, {30: [GREEN]}, merge={30: [(1, moved), (0, "")]})
+    rc, lines, sleeps = _run(fake, [30])
+    check("base-modified then success merges", rc == EXIT_OK and len(merges(fake)) == 2
+          and sleeps == 1 and cleanups(fake) == ["30"], (rc, sleeps, lines, merges(fake)))
+    check("base-modified retry is said", any("base branch moved (1/" in line for line in lines), lines)
+    second_merge = [i for i, c in enumerate(fake.calls) if c[:3] == ["gh", "pr", "merge"]][1]
+    between = fake.calls[[i for i, c in enumerate(fake.calls) if c[:3] == ["gh", "pr", "merge"]][0]:second_merge]
+    check("base-modified retry re-reads the PR and its checks before merging again",
+          any(c[:3] == ["gh", "pr", "view"] for c in between)
+          and any(c[:3] == ["gh", "pr", "checks"] for c in between), fake.calls)
+
+    # Base-modified every time: it stops with exit 5 after the bound.
+    fake = FakeGh({31: [_open()]}, {31: [GREEN]}, merge={31: (1, moved)})
+    rc, lines, sleeps = _run(fake, [31])
+    check("base-modified past the bound exits 5", rc == EXIT_REFUSED
+          and "STOP PR #31" in lines[-1] and "base branch moved" in lines[-1], (rc, lines))
+    check("base-modified is tried bound+1 times",
+          len(merges(fake)) == MAX_BASE_MODIFIED_RETRIES + 1 and sleeps == MAX_BASE_MODIFIED_RETRIES,
+          (len(merges(fake)), sleeps))
+
+    # Base-modified, and the moved main now conflicts: the re-check stops it with no second merge.
+    fake = FakeGh({32: [_open(), _open(mergeable="CONFLICTING", mergeStateStatus="DIRTY")]},
+                  {32: [GREEN]}, merge={32: (1, moved)})
+    rc, lines, _ = _run(fake, [32])
+    check("base-modified then conflict exits 3 without a second merge",
+          rc == EXIT_CONFLICT and len(merges(fake)) == 1, (rc, lines, merges(fake)))
+
+    # Base-modified, and a check goes red on the new base: exit 4, no second merge.
+    fake = FakeGh({33: [_open()]}, {33: [GREEN, RED]}, merge={33: (1, moved)})
+    rc, lines, _ = _run(fake, [33])
+    check("base-modified then red check exits 4 without a second merge",
+          rc == EXIT_RED and len(merges(fake)) == 1, (rc, lines, merges(fake)))
+
+    # A conflict refusal from gh still stops on the first try, even if a retry would succeed.
+    conflict = ("X Pull request Banon-Labs/er-mods-rs#34 is not mergeable: the merge commit "
+                "cannot be cleanly created.")
+    fake = FakeGh({34: [_open()]}, {34: [GREEN]}, merge={34: [(1, conflict), (0, "")]})
+    rc, lines, sleeps = _run(fake, [34])
+    check("conflict refusal stops on the first try", rc == EXIT_REFUSED and len(merges(fake)) == 1
+          and sleeps == 0, (rc, sleeps, lines))
 
     # Merged: draft, then pending, then green; it merges once and runs the cleanup.
     fake = FakeGh({13: [_open(isDraft=True), _open(), _open()]}, {13: [PENDING, PENDING, GREEN]})
