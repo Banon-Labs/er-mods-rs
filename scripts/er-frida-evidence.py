@@ -552,6 +552,408 @@ def comment_only_verdict(event: dict) -> str | None:
     return f"COMMENT-ONLY path={file_path}"
 
 
+# --- an edit that only deletes code nothing references ----------------------------------------
+#
+# User decision: an agent was refused when it tried to delete 106 constants, statics, functions
+# and a struct from `crates/er-quickload/src` whose names each appeared only at their own
+# definition. A deleted item that nothing names changes nothing the game runs, so there is nothing
+# for Frida to measure; the proof is a search, and this reader runs it.
+#
+# Admitted only when all of this holds, decided from the file and the tracked tree, not from the
+# agent's account of its edit:
+#   * an Edit, MultiEdit or Write of an existing `.rs` file whose result is the file with lines
+#     removed: no non-blank line is added or changed, and a blank line is added only outside any
+#     token that spans lines;
+#   * no string literal or comment that spans lines is cut part-way, so no kept text changes
+#     meaning;
+#   * every run of removed lines, with its comments dropped, is one or more whole items of the
+#     kinds in `DEAD_CODE_ITEM_KINDS`, or `use` items, carrying only the attributes in
+#     `DEAD_CODE_ATTRIBUTES`. A removed statement, field, variant or match arm is not an item, so
+#     a deletion inside a function body that changes its logic is refused;
+#   * no removed item's name appears as a word in the file after the edit, nor in any other
+#     tracked file of the repository (`git grep -w`), docs and scripts included.
+#
+# A `use` item is admitted on the same terms, the names it imports (the last segment, or the `as`
+# alias) standing for the item's name: a private `use` is checked against the file only, because
+# nothing outside the file can name what it imports, and a `pub use` against the whole tree. That
+# lets a deletion carry the import it leaves unused, which the workspace's `deny(warnings)` would
+# otherwise turn into a build error. A glob, `self` or `as _` import is refused, because what it
+# brings in has no name to search for.
+#
+# Residue, stated rather than hidden: a name built by a macro (`paste!`, `concat_idents!`) is not
+# found by a word search, so such a deletion is admitted and then fails to compile rather than
+# changing behaviour silently. `impl` blocks, traits, unions, `macro_rules!` and `mod name;` (which
+# drops a whole file) are not admitted kinds and keep the ordinary refusal.
+DEAD_CODE_ITEM_KINDS = ("const", "static", "fn", "struct", "enum", "type", "mod")
+
+# Attributes that make nothing outside Rust depend on the item. `no_mangle`, `export_name`,
+# `link_section`, `used`, `test`, `ctor` and every attribute not listed here can keep an item live
+# for something a word search cannot see (a loader, the test harness, a constructor table), so an
+# item carrying one is refused. Matched on the attribute's path, the text before its first `(` or
+# `=`; an attribute anywhere inside the removed lines counts, a nested item's included.
+DEAD_CODE_ATTRIBUTES = frozenset({
+    "allow", "expect", "warn", "deny", "cfg", "doc", "inline", "cold", "must_use", "derive",
+    "repr", "rustfmt::skip", "track_caller", "non_exhaustive",
+})
+
+RUST_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+RUST_NUMBER = re.compile(r"[0-9][A-Za-z0-9_]*(?:\.[0-9][A-Za-z0-9_]*)?")
+CLOSERS = {"(": ")", "[": "]", "{": "}"}
+
+
+def rust_tokens(text: str) -> list[tuple[str, str, int, int]] | None:
+    """`(kind, text, first_line, last_line)` for every token of `text`, comments included.
+
+    Kinds: `ident`, `number`, `literal` (string, byte, raw, char), `comment`, and `punct` (one
+    character). Lexed as `rust_code_words` lexes; `None` when it cannot be. Lines count from 0.
+    """
+    tokens: list[tuple[str, str, int, int]] = []
+    i, n, line = 0, len(text), 0
+
+    def add(kind: str, end: int) -> None:
+        nonlocal i, line
+        piece = text[i:end]
+        last = line + piece.count("\n")
+        tokens.append((kind, piece, line, last))
+        line, i = last, end
+
+    while i < n:
+        ch = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            add("comment", n if end < 0 else end)
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while depth:
+                if j >= n:
+                    return None
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            add("comment", j)
+        elif ch.isspace():
+            line += ch == "\n"
+            i += 1
+        elif (raw := RAW_STRING_START.match(text, i)) and not (
+            i and IDENT_CHAR.match(text[i - 1])
+        ):
+            closing = '"' + raw.group(1)
+            end = text.find(closing, raw.end())
+            if end < 0:
+                return None
+            add("literal", end + len(closing))
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                return None
+            add("literal", j + 1)
+        elif ch == "'":
+            if text.startswith("\\", i + 1):
+                end = text.find("'", i + 3)
+                if end < 0:
+                    return None
+                add("literal", end + 1)
+            elif i + 2 < n and text[i + 2] == "'":
+                add("literal", i + 3)
+            else:
+                add("punct", i + 1)
+        elif match := RUST_IDENT.match(text, i):
+            add("ident", match.end())
+        elif match := RUST_NUMBER.match(text, i):
+            add("number", match.end())
+        else:
+            add("punct", i + 1)
+    return tokens
+
+
+def balanced_end(tokens: list[tuple[str, str]], start: int) -> int | None:
+    """Index past the bracket group opening at `tokens[start]`, or `None` if it never closes."""
+    stack: list[str] = []
+    for k in range(start, len(tokens)):
+        kind, text = tokens[k]
+        if kind != "punct":
+            continue
+        if text in CLOSERS:
+            stack.append(CLOSERS[text])
+        elif text in (")", "]", "}"):
+            if not stack or stack.pop() != text:
+                return None
+            if not stack:
+                return k + 1
+    return None
+
+
+def item_end(tokens: list[tuple[str, str]], k: int, brace_ends: bool, semicolon_ends: bool) -> int | None:
+    """Index past the item that continues at `tokens[k]`, or `None` if it is not whole.
+
+    Bracket groups are skipped whole. A `{ ... }` group at depth 0 ends the item when
+    `brace_ends`, and a `;` at depth 0 when `semicolon_ends`; a stray closer means the run of
+    removed lines started or ended inside something.
+    """
+    while k < len(tokens):
+        kind, text = tokens[k]
+        if kind == "punct" and text in CLOSERS:
+            end = balanced_end(tokens, k)
+            if end is None:
+                return None
+            if text == "{" and brace_ends:
+                return end
+            k = end
+            continue
+        if kind == "punct" and text in (")", "]", "}"):
+            return None
+        if kind == "punct" and text == ";":
+            return k + 1 if semicolon_ends else None
+        k += 1
+    return None
+
+
+def use_names(tokens: list[tuple[str, str]]) -> list[str] | None:
+    """The names a `use` item (from `use` to `;`) imports, or `None` for a glob, `self` or `as _`."""
+    names: list[str] = []
+    for k in range(1, len(tokens)):
+        kind, text = tokens[k]
+        if kind == "punct" and text == "*":
+            return None
+        if kind != "ident" or text == "as":
+            continue
+        following = tokens[k + 1][1] if k + 1 < len(tokens) else ""
+        if tokens[k - 1] == ("ident", "as"):
+            if text == "_":
+                return None
+            names.append(text)
+        elif following in (",", "}", ";"):
+            if text in ("self", "crate", "super"):
+                return None
+            names.append(text)
+    return names or None
+
+
+def parse_dead_items(tokens: list[tuple[str, str]]) -> tuple[list[tuple[str, str, bool]], str | None]:
+    """Split comment-free tokens into whole items: `([(kind, name, public)], error)`."""
+    for k, token in enumerate(tokens):
+        if token == ("punct", "#"):
+            bang = k + 1 < len(tokens) and tokens[k + 1] == ("punct", "!")
+            opening = k + 2 if bang else k + 1
+            if opening >= len(tokens) or tokens[opening] != ("punct", "["):
+                continue
+            end = balanced_end(tokens, opening)
+            if end is None:
+                return [], "an attribute that never closes"
+            path = []
+            for kind, text in tokens[opening + 1 : end - 1]:
+                if kind == "punct" and text in ("(", "="):
+                    break
+                path.append(text)
+            name = "".join(path)
+            if bang or name not in DEAD_CODE_ATTRIBUTES:
+                spelled = f"#{'!' if bang else ''}[{name}]"
+                return [], f"{spelled}, which can keep an item live for something outside Rust"
+
+    items: list[tuple[str, str, bool]] = []
+    k, n = 0, len(tokens)
+    while k < n:
+        while k + 1 < n and tokens[k] == ("punct", "#") and tokens[k + 1] == ("punct", "["):
+            end = balanced_end(tokens, k + 1)
+            if end is None:
+                return items, "an attribute that never closes"
+            k = end
+        public = False
+        if k < n and tokens[k] == ("ident", "pub"):
+            public = True
+            k += 1
+            if k < n and tokens[k] == ("punct", "("):
+                end = balanced_end(tokens, k)
+                if end is None:
+                    return items, "a visibility that never closes"
+                inner = [text for _, text in tokens[k + 1 : end - 1]]
+                public = inner not in (["crate"], ["super"], ["self"]) and inner[:1] != ["in"]
+                k = end
+        if k >= n:
+            return items, "attributes with no item after them"
+        if tokens[k] == ("ident", "use"):
+            end = item_end(tokens, k, brace_ends=False, semicolon_ends=True)
+            if end is None:
+                return items, "a `use` that is not whole in the removed lines"
+            names = use_names(tokens[k:end])
+            if names is None:
+                return items, "a glob, `self` or `as _` import, which has no name to search for"
+            items.extend(("use", name, public) for name in names)
+            k = end
+            continue
+        # Function qualifiers. `const` is also an item of its own, told apart by what follows it.
+        while k < n and tokens[k][0] == "ident" and (
+            tokens[k][1] in ("async", "unsafe", "extern")
+            or (
+                tokens[k][1] == "const"
+                and k + 1 < n
+                and tokens[k + 1][1] in ("fn", "unsafe", "async", "extern")
+            )
+        ):
+            k += 1
+            if tokens[k - 1][1] == "extern" and k < n and tokens[k][0] == "literal":
+                k += 1
+        if k >= n or tokens[k][0] != "ident" or tokens[k][1] not in DEAD_CODE_ITEM_KINDS:
+            word = tokens[k][1] if k < n else "the end of the removed lines"
+            return items, f"`{word}` does not start a const, static, fn, struct, enum, type, mod or use item"
+        item_kind = tokens[k][1]
+        k += 1
+        if item_kind == "static" and k < n and tokens[k] == ("ident", "mut"):
+            k += 1
+        if k >= n or tokens[k][0] != "ident" or tokens[k][1] == "_":
+            return items, f"a `{item_kind}` with no name to search for"
+        name = tokens[k][1]
+        k += 1
+        if item_kind in ("const", "static", "type"):
+            end = item_end(tokens, k, brace_ends=False, semicolon_ends=True)
+        elif item_kind == "struct":
+            end = item_end(tokens, k, brace_ends=True, semicolon_ends=True)
+        else:  # fn, enum, mod: a body is required, so `mod name;` is not admitted
+            end = item_end(tokens, k, brace_ends=True, semicolon_ends=False)
+        if end is None:
+            return items, f"`{item_kind} {name}` is not whole in the removed lines"
+        items.append((item_kind, name, public))
+        k = end
+    return items, None
+
+
+def tree_references(file_path: pathlib.Path, names: list[str]) -> dict[str, str] | None:
+    """`{name: "path:line"}` for each name `git grep -w` finds in a tracked file other than this one.
+
+    `None` when git cannot answer, which the caller takes as a refusal: a tree nobody read proves
+    nothing unused.
+    """
+    top = git_output(file_path.parent, "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    if not names:
+        return {}
+    root = pathlib.Path(top.strip())
+    argv = ["git", "-C", str(root), "grep", "-I", "-n", "-w", "-F"]
+    for name in names:
+        argv += ["-e", name]
+    argv += ["--", "."]
+    try:
+        relative = file_path.resolve().relative_to(root.resolve())
+        argv.append(f":(exclude,literal){relative.as_posix()}")
+    except ValueError:
+        pass
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode not in (0, 1):
+        return None
+    found: dict[str, str] = {}
+    patterns = {
+        name: re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])") for name in names
+    }
+    for hit in out.stdout.splitlines():
+        where, _, rest = hit.partition(":")
+        number, _, text = rest.partition(":")
+        for name, pattern in patterns.items():
+            if name not in found and pattern.search(text):
+                found[name] = f"{where}:{number}"
+    return found
+
+
+def dead_code_deletion_verdict(event: dict) -> tuple[str | None, str | None]:
+    """`(verdict, refusal)` for an edit that deletes only items nothing references.
+
+    `verdict` is `DEAD-CODE-DELETION items=<names> path=<file_path>` when the edit is admitted.
+    `refusal` says why not when the edit removes a non-blank line but is not admitted, so the
+    policy's refusal names the item still referenced. Both are `None` for any other edit.
+    """
+    if event.get("tool_name") not in CONFLICT_RESOLUTION_TOOLS:
+        return None, None
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None, None
+    file_path = tool_input.get("file_path")
+    if not isinstance(file_path, str) or not file_path.endswith(".rs") or "\n" in file_path:
+        return None, None
+    target = pathlib.Path(file_path)
+    if not target.is_absolute():
+        cwd = event.get("cwd")
+        target = (pathlib.Path(cwd) if isinstance(cwd, str) and cwd else REPO_ROOT) / target
+    try:
+        current = target.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    after = text_after_event(event, current)
+    if after is None:
+        return None, None
+
+    import difflib
+
+    before_lines, after_lines = current.split("\n"), after.split("\n")
+    removed: set[int] = set()
+    blank_inserted_at: set[int] = set()  # before-lines that a blank line was added in front of
+    changed = False
+    matcher = difflib.SequenceMatcher(None, before_lines, after_lines, autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op in ("delete", "replace"):
+            removed.update(range(i1, i2))
+        if op in ("insert", "replace"):
+            changed = changed or any(line.strip() for line in after_lines[j1:j2])
+            blank_inserted_at.add(i1)
+    if not any(before_lines[i].strip() for i in removed):
+        return None, None
+    if changed:
+        return None, "the edit adds or changes a non-blank line, so it is not only a deletion"
+
+    tokens = rust_tokens(current)
+    if tokens is None or rust_tokens(after) is None:
+        return None, "the file cannot be lexed before or after the edit"
+    for kind, _, first, last in tokens:
+        cut = sum(1 for i in range(first, last + 1) if i in removed)
+        if 0 < cut < last - first + 1:
+            return None, f"the edit cuts part of a {kind} spanning lines {first + 1}-{last + 1}"
+        if any(first < i <= last for i in blank_inserted_at):
+            return None, f"the edit adds a line inside a {kind} spanning lines {first + 1}-{last + 1}"
+
+    # Runs of removed lines, joined across kept blank lines: a blank line holds no token, so where
+    # it ends up cannot split an item.
+    by_line: dict[int, list[tuple[str, str]]] = {}
+    for kind, text, first, _ in tokens:
+        if kind != "comment":
+            by_line.setdefault(first, []).append((kind, text))
+    runs: list[list[tuple[str, str]]] = [[]]
+    for index, line in enumerate(before_lines):
+        if index in removed:
+            runs[-1].extend(by_line.get(index, []))
+        elif line.strip() and runs[-1]:
+            runs.append([])
+
+    items: list[tuple[str, str, bool]] = []
+    for run in runs:
+        found, error = parse_dead_items(run)
+        if error is not None:
+            return None, f"the removed lines are not whole items: {error}"
+        items.extend(found)
+    if not items:
+        return None, None  # comments only: the comment-only verdict's case, not this one
+
+    after_words = set(RUST_IDENT.findall(after))
+    in_file = sorted({name for _, name, _ in items if name in after_words})
+    if in_file:
+        return None, f"`{in_file[0]}` is still referenced in {file_path}"
+    tree_names = sorted({name for kind, name, public in items if kind != "use" or public})
+    found = tree_references(target, tree_names)
+    if found is None:
+        return None, "git could not search the tracked tree for the removed names"
+    if found:
+        name = sorted(found)[0]
+        return None, f"`{name}` is still referenced at {found[name]}"
+    names = ",".join(sorted({name for _, name, _ in items}))
+    return f"DEAD-CODE-DELETION items={names} path={file_path}", None
+
+
 # Outside any quotes, a character that makes the shell do something other than pass a literal word
 # to one program: a separator, a redirect, an expansion, a glob, a comment, a subshell. Inside
 # double quotes only the expansions and the escape stay special.
@@ -1345,6 +1747,23 @@ def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
     return 0
 
 
+def check_with_note(repo: pathlib.Path, targets: list[str], note: str) -> int:
+    """`check`, with `note` appended to an `UNPROVEN` verdict so the refusal can quote it.
+
+    A `PROVEN` verdict is printed as it stands: the gate opens on it, and the note explains a
+    refusal that is not going to happen.
+    """
+    import contextlib
+    import io
+
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        code = check(repo, targets)
+    line = said.getvalue().rstrip("\n")
+    print(line if code == 0 else f"{line} ; {note}")
+    return code
+
+
 def selftest() -> int:
     import contextlib
     import io
@@ -1896,6 +2315,165 @@ def selftest() -> int:
         ok("an Edit gets no Bash verdict", bash_comment_only_verdict(change(" // trailing", "")) is None)
         ok("the file is untouched by every case above", source.read_text("utf-8") == original)
 
+        # --- an edit that only deletes items nothing references --------------------------
+        #
+        # Its own repository, so the names below are searched in tracked files this fixture
+        # controls: `user.rs` names `USED`, and nothing else names the rest.
+        dead_repo = pathlib.Path(tmp) / "dead"
+        dead_source = dead_repo / "crates/dead/src/lib.rs"
+        dead_source.parent.mkdir(parents=True)
+        dead_source.write_text(
+            "use std::fmt::Debug;\n"
+            "\n"
+            "/// Nothing reads this.\n"
+            "#[allow(dead_code)]\n"
+            "pub(crate) const UNUSED: u32 = 0x10;\n"
+            "\n"
+            "pub const USED: u32 = 2;\n"
+            "\n"
+            "static mut LONELY: [u8; 2] = [0; 2];\n"
+            "\n"
+            "fn helper<T: Debug>(t: T) -> String {\n"
+            "    format!(\"{t:?} {{ }}\")\n"
+            "}\n"
+            "\n"
+            "#[no_mangle]\n"
+            "pub extern \"C\" fn exported() {}\n"
+            "\n"
+            "pub fn kept() -> u32 {\n"
+            "    let a = 1;\n"
+            "    let b = a + 1;\n"
+            "    b\n"
+            "}\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn checks() {\n"
+            "        assert_eq!(super::kept(), 2);\n"
+            "        assert_eq!(1 + 1, 2);\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "pub const TEXT: &str = \"a\n"
+            "const INSIDE: u32 = 1;\n"
+            "b\";\n",
+            "utf-8",
+        )
+        (dead_repo / "crates/dead/src/user.rs").write_text("fn f() -> u32 { super::USED }\n", "utf-8")
+        import starved_or_hung
+
+        for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
+            starved_or_hung.run(
+                [
+                    "git",
+                    "-c", "user.name=selftest",
+                    "-c", "user.email=selftest@invalid",
+                    "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null",
+                    "-C", str(dead_repo),
+                    *argv,
+                ],
+                check=True,
+                window=10,
+            )
+        dead_original = dead_source.read_text("utf-8")
+
+        def cut(old: str, new: str = "", tool: str = "Edit") -> tuple[str | None, str | None]:
+            if tool == "Write":
+                event = {
+                    "tool_name": "Write",
+                    "tool_input": {
+                        "file_path": str(dead_source),
+                        "content": dead_original.replace(old, new, 1),
+                    },
+                }
+            else:
+                event = {
+                    "tool_name": tool,
+                    "tool_input": {"file_path": str(dead_source), "old_string": old, "new_string": new},
+                }
+            return dead_code_deletion_verdict(event)
+
+        unused = "/// Nothing reads this.\n#[allow(dead_code)]\npub(crate) const UNUSED: u32 = 0x10;\n"
+        ok(
+            "deleting an unreferenced const with its doc and attribute is admitted",
+            cut(unused) == (f"DEAD-CODE-DELETION items=UNUSED path={dead_source}", None),
+        )
+        ok(
+            "the same deletion by Write is admitted",
+            cut(unused, "", "Write")[0] == f"DEAD-CODE-DELETION items=UNUSED path={dead_source}",
+        )
+        helper = (
+            "fn helper<T: Debug>(t: T) -> String {\n    format!(\"{t:?} {{ }}\")\n}\n"
+        )
+        ok(
+            "deleting an unreferenced fn, a static and the import only it used is admitted",
+            dead_code_deletion_verdict(
+                {
+                    "tool_name": "MultiEdit",
+                    "tool_input": {
+                        "file_path": str(dead_source),
+                        "edits": [
+                            {"old_string": "use std::fmt::Debug;\n", "new_string": ""},
+                            {"old_string": "static mut LONELY: [u8; 2] = [0; 2];\n", "new_string": ""},
+                            {"old_string": helper, "new_string": ""},
+                        ],
+                    },
+                }
+            )[0]
+            == f"DEAD-CODE-DELETION items=Debug,LONELY,helper path={dead_source}",
+        )
+        verdict, refusal = cut("pub const USED: u32 = 2;\n")
+        ok(
+            "deleting a const another tracked file names is refused, naming the file",
+            verdict is None and refusal is not None and "`USED`" in refusal and "user.rs:1" in refusal,
+        )
+        verdict, refusal = cut("use std::fmt::Debug;\n")
+        ok(
+            "deleting an import the file still uses is refused",
+            verdict is None and refusal is not None and "`Debug`" in refusal,
+        )
+        verdict, refusal = cut(unused, "pub(crate) const OTHER: u32 = 0x10;\n")
+        ok(
+            "deleting an item and adding a line is refused",
+            verdict is None and refusal is not None and "adds or changes" in refusal,
+        )
+        verdict, refusal = cut("        assert_eq!(1 + 1, 2);\n")
+        ok(
+            "deleting a statement from a #[test] fn body is refused",
+            verdict is None and refusal is not None and "not whole items" in refusal,
+        )
+        verdict, refusal = cut("    let b = a + 1;\n    b\n", "    a\n")
+        ok("rewriting a body to fewer lines is refused", verdict is None and refusal is not None)
+        verdict, refusal = cut("#[no_mangle]\npub extern \"C\" fn exported() {}\n")
+        ok(
+            "deleting a #[no_mangle] fn is refused",
+            verdict is None and refusal is not None and "no_mangle" in refusal,
+        )
+        verdict, refusal = cut("    #[test]\n    fn checks() {\n")
+        ok("deleting a fn's header without its body is refused", verdict is None and refusal is not None)
+        verdict, refusal = cut('    format!("{t:?} {{ }}")\n')
+        ok("deleting a fn's return expression is refused", verdict is None and refusal is not None)
+        ok(
+            "a Bash write is never a dead-code deletion",
+            dead_code_deletion_verdict(
+                {"tool_name": "Bash", "tool_input": {"command": f"sed -i 5d {dead_source}"}}
+            )
+            == (None, None),
+        )
+        ok(
+            "an edit that removes nothing gets neither a verdict nor a refusal",
+            cut("0x10", "0x11") == (None, "the edit adds or changes a non-blank line, so it is not only a deletion")
+            and cut("\n\npub const USED", "\npub const USED") == (None, None),
+        )
+        verdict, refusal = cut("const INSIDE: u32 = 1;\n")
+        ok(
+            "deleting an item-shaped line inside a string literal spanning lines is refused",
+            verdict is None and refusal is not None and "cuts part of a literal" in refusal,
+        )
+        ok("the dead-code fixture is untouched", dead_source.read_text("utf-8") == dead_original)
+
         # --- the third instrument: a function matched across two builds ------------------
         #
         # Two small flat PE32+ images built here, with a `.pdata` table, random filler, and one
@@ -2112,7 +2690,15 @@ def main(argv: list[str]) -> int:
             if bash_comment_only is not None:
                 print(bash_comment_only)
                 return 0
+            dead_code, dead_code_refusal = dead_code_deletion_verdict(event)
+            if dead_code is not None:
+                print(dead_code)
+                return 0
             targets += targets_from_event(event)
+            if dead_code_refusal is not None:
+                return check_with_note(
+                    REPO_ROOT, targets, f"dead-code deletion not admitted: {dead_code_refusal}"
+                )
         return check(REPO_ROOT, targets)
     parser.print_help()
     return 2

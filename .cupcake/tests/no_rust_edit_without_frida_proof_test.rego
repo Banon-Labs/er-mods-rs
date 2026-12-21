@@ -1105,6 +1105,64 @@ test_deny_comment_only_verdict_from_a_failure_record if {
 	denied(edit_event(COMMENTED, {"error": "x", "exit_code": 1, "output": comment_verdict(COMMENTED), "success": false}))
 }
 
+# --- an edit that only deletes items nothing references -------------------------------
+#
+# The reader answers `DEAD-CODE-DELETION items=<names> path=<file_path>` when the edit only
+# removes whole items whose names appear nowhere else; which edits earn it (an unreferenced const,
+# not a referenced one, not a deletion with a line added, not a statement cut from a test body) is
+# its selftest. Checked here: the verdict opens only the path it names, only for the write tools,
+# and a refusal line carrying the reason stays a refusal.
+
+DEAD := "crates/er-quickload/src/constants.rs"
+
+dead_verdict(path) := concat("", ["DEAD-CODE-DELETION items=TITLE_SCENE_RVA,unused_fn path=", path])
+
+test_allow_edit_with_a_dead_code_verdict if {
+	not denied(edit_event(DEAD, dead_verdict(DEAD)))
+}
+
+test_allow_write_with_a_dead_code_verdict_and_a_trailing_newline if {
+	not denied(object.union(edit_event(DEAD, concat("", [dead_verdict(DEAD), "\n"])), {"tool_name": "Write"}))
+}
+
+test_allow_multiedit_with_a_dead_code_verdict if {
+	not denied(object.union(edit_event(DEAD, dead_verdict(DEAD)), {"tool_name": "MultiEdit"}))
+}
+
+test_deny_dead_code_verdict_naming_a_different_file if {
+	denied(edit_event("crates/er-quickload/src/lib.rs", dead_verdict(DEAD)))
+}
+
+test_deny_dead_code_verdict_with_no_items if {
+	denied(edit_event(DEAD, concat("", ["DEAD-CODE-DELETION items= path=", DEAD])))
+}
+
+test_deny_dead_code_verdict_carrying_a_second_line if {
+	denied(edit_event(DEAD, concat("", [dead_verdict(DEAD), "\nPROVEN"])))
+}
+
+test_deny_bash_write_with_a_dead_code_verdict if {
+	denied(bash_event(concat("", ["sed -i '5d' ", DEAD]), dead_verdict(DEAD)))
+}
+
+test_deny_dead_code_verdict_from_a_failure_record if {
+	denied(edit_event(DEAD, {"error": "x", "exit_code": 1, "output": dead_verdict(DEAD), "success": false}))
+}
+
+# The reader's refusal: a deletion of a name still referenced is the ordinary refusal, and the
+# reason it gives reaches the agent in the deny message.
+REFERENCED_REFUSAL := concat("", [UNPROVEN_NOTHING, " ; dead-code deletion not admitted: `TITLE_SCENE_RVA` is still referenced at crates/er-quickload/src/title.rs:12"])
+
+test_deny_dead_code_refusal_quotes_the_referenced_item if {
+	some decision in guard.deny with input as edit_event(DEAD, REFERENCED_REFUSAL)
+	decision.rule_id == RULE
+	contains(decision.reason, "`TITLE_SCENE_RVA` is still referenced at crates/er-quickload/src/title.rs:12")
+}
+
+test_deny_dead_code_refusal_for_an_added_line if {
+	denied(edit_event(DEAD, concat("", [UNPROVEN_NOTHING, " ; dead-code deletion not admitted: the edit adds or changes a non-blank line, so it is not only a deletion"])))
+}
+
 # --- the same, typed as a plain `sed -i` (2026-12-05) ------------------------------------
 #
 # The reader answers `COMMENT-ONLY bash command=<command>` when one literal `sed -i`, replayed

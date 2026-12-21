@@ -473,6 +473,36 @@ COMMENTED_RUST.write_text(
     encoding="utf-8",
 )
 
+# A crate source for the dead-code deletion cases. The unreferenced name is assembled here, never
+# spelled, because the reader searches every tracked file for it and this file is one of them.
+_DEAD_FIXTURE_DIR = Path(
+    tempfile.mkdtemp(prefix="cupcake-policy-regression-dead-", dir=REPO_ROOT / "target")
+)
+atexit.register(shutil.rmtree, _DEAD_FIXTURE_DIR, True)
+DEAD_RUST = _DEAD_FIXTURE_DIR / "crates" / "er-policy-dead" / "src" / "lib.rs"
+DEAD_RUST.parent.mkdir(parents=True)
+DEAD_NAME = "_".join(["NOBODY", "READS", "THIS", "POLICY", "FIXTURE"])
+DEAD_ITEM = f"/// Unreferenced.\npub const {DEAD_NAME}: u32 = 0x10;\n"
+DEAD_STATEMENT = "        assert_eq!(1 + 1, 2);\n"
+DEAD_RUST.write_text(
+    f"{DEAD_ITEM}\n"
+    "pub const READ: u32 = 2;\n"
+    "\n"
+    "pub fn reader() -> u32 {\n"
+    "    READ\n"
+    "}\n"
+    "\n"
+    "#[cfg(test)]\n"
+    "mod tests {\n"
+    "    #[test]\n"
+    "    fn checks() {\n"
+    "        assert_eq!(super::reader(), 2);\n"
+    f"{DEAD_STATEMENT}"
+    "    }\n"
+    "}\n",
+    encoding="utf-8",
+)
+
 # The conflict in `crates/er-npc-summons/src/addr.rs` whose resolution an Edit was refused for on
 # 2026-10-13. The Frida gate admits a resolution built only from the two sides' lines, decided from
 # the edit alone, so these cases need no stopped operation on disk.
@@ -3850,6 +3880,46 @@ def main() -> int:
             },
             include_timeout=False,
             tool_name="Edit",
+        ),
+    ])
+
+    # --- an edit that only deletes items nothing references -----------------------------------
+    #
+    # The real reader judges `DEAD_RUST` and searches the tracked tree; the Frida log is absent, so
+    # only a dead-code verdict opens the gate, and a refusal names why.
+    def dead_edit(name: str, old: str, new: str, allowed: bool, reason: str = "") -> PolicyCase:
+        return PolicyCase(
+            name,
+            "",
+            allowed,
+            reason,
+            extra_tool_input={"file_path": str(DEAD_RUST), "old_string": old, "new_string": new},
+            include_timeout=False,
+            tool_name="Edit",
+        )
+
+    cases.extend([
+        dead_edit("allow-edit-deleting-an-unreferenced-const", DEAD_ITEM, "", True),
+        dead_edit(
+            "deny-edit-deleting-a-const-still-referenced",
+            "pub const READ: u32 = 2;\n",
+            "",
+            False,
+            "`READ` is still referenced",
+        ),
+        dead_edit(
+            "deny-edit-deleting-an-unreferenced-const-and-adding-a-line",
+            DEAD_ITEM,
+            "pub const OTHER: u32 = 0x10;\n",
+            False,
+            "adds or changes a non-blank line",
+        ),
+        dead_edit(
+            "deny-edit-deleting-a-statement-from-a-test-fn-body",
+            DEAD_STATEMENT,
+            "",
+            False,
+            "not whole items",
         ),
     ])
 
