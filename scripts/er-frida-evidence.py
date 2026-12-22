@@ -157,6 +157,8 @@ the next `er-r3-view` edit was refused for a change that could not have used the
 from __future__ import annotations
 
 import argparse
+import bisect
+import difflib
 import hashlib
 import itertools
 import json
@@ -579,7 +581,10 @@ def comment_only_verdict(event: dict) -> str | None:
 # nothing outside the file can name what it imports, and a `pub use` against the whole tree. That
 # lets a deletion carry the import it leaves unused, which the workspace's `deny(warnings)` would
 # otherwise turn into a build error. A glob, `self` or `as _` import is refused, because what it
-# brings in has no name to search for.
+# brings in has no name to search for. In the file, an import's name counts only where code can
+# resolve it through the import (see `names_resolved_in_code`), not in a comment or a qualified
+# path; a re-export is any visibility but `pub(self)`. Narrowing an import rather than deleting
+# it whole is judged by `import_narrowing_judgement`, below.
 #
 # Residue, stated rather than hidden: a name built by a macro (`paste!`, `concat_idents!`) is not
 # found by a word search, so such a deletion is admitted and then fails to compile rather than
@@ -602,11 +607,14 @@ RUST_NUMBER = re.compile(r"[0-9][A-Za-z0-9_]*(?:\.[0-9][A-Za-z0-9_]*)?")
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
 
 
-def rust_tokens(text: str) -> list[tuple[str, str, int, int]] | None:
+def rust_tokens(
+    text: str, offsets: list[tuple[int, int]] | None = None
+) -> list[tuple[str, str, int, int]] | None:
     """`(kind, text, first_line, last_line)` for every token of `text`, comments included.
 
     Kinds: `ident`, `number`, `literal` (string, byte, raw, char), `comment`, and `punct` (one
     character). Lexed as `rust_code_words` lexes; `None` when it cannot be. Lines count from 0.
+    When `offsets` is given, each token's `(start, end)` character span is appended to it.
     """
     tokens: list[tuple[str, str, int, int]] = []
     i, n, line = 0, len(text), 0
@@ -616,6 +624,8 @@ def rust_tokens(text: str) -> list[tuple[str, str, int, int]] | None:
         piece = text[i:end]
         last = line + piece.count("\n")
         tokens.append((kind, piece, line, last))
+        if offsets is not None:
+            offsets.append((i, end))
         line, i = last, end
 
     while i < n:
@@ -772,8 +782,10 @@ def parse_dead_items(tokens: list[tuple[str, str]]) -> tuple[list[tuple[str, str
                 end = balanced_end(tokens, k)
                 if end is None:
                     return items, "a visibility that never closes"
+                # `pub(crate)`, `pub(super)` and `pub(in ..)` still let other files name a
+                # re-export (`crate::m::Name`), so only `pub(self)` keeps it to this file.
                 inner = [text for _, text in tokens[k + 1 : end - 1]]
-                public = inner not in (["crate"], ["super"], ["self"]) and inner[:1] != ["in"]
+                public = inner != ["self"]
                 k = end
         if k >= n:
             return items, "attributes with no item after them"
@@ -889,7 +901,24 @@ def dead_code_deletion_verdict(event: dict) -> tuple[str | None, str | None]:
     after = text_after_event(event, current)
     if after is None:
         return None, None
+    names, refusal = deletion_items(current, after, target, file_path)
+    if names is None:
+        narrowed = import_narrowing_judgement(current, after, target, file_path)
+        if narrowed is not None:
+            names, refusal = narrowed
+    if names is None:
+        return None, refusal
+    return f"DEAD-CODE-DELETION items={','.join(sorted(set(names)))} path={file_path}", None
 
+
+def deletion_items(
+    current: str, after: str, target: pathlib.Path, file_path: str
+) -> tuple[list[str] | None, str | None]:
+    """`(names, refusal)` for turning `current` into `after` by deleting whole unreferenced items.
+
+    `names` lists the deleted items when admitted; `refusal` says why not when a non-blank line
+    is removed. Both are `None` when the change removes nothing.
+    """
     import difflib
 
     before_lines, after_lines = current.split("\n"), after.split("\n")
@@ -982,8 +1011,15 @@ def dead_code_deletion_verdict(event: dict) -> tuple[str | None, str | None]:
     if not items:
         return None, None  # comments only: the comment-only verdict's case, not this one
 
+    # An item's name anywhere in the file, comments included, keeps it (a macro can build a use
+    # from text); an import's name counts only where code resolves it through the import.
     after_words = set(RUST_IDENT.findall(after))
-    in_file = sorted({name for _, name, _ in items if name in after_words})
+    import_users = names_resolved_in_code(after, [name for kind, name, _ in items if kind == "use"])
+    if import_users is None:
+        return None, "the file cannot be lexed after the edit"
+    in_file = sorted(
+        {name for kind, name, _ in items if (name in import_users if kind == "use" else name in after_words)}
+    )
     if in_file:
         return None, f"`{in_file[0]}` is still referenced in {file_path}"
     tree_names = sorted({name for kind, name, public in items if kind != "use" or public})
@@ -993,8 +1029,277 @@ def dead_code_deletion_verdict(event: dict) -> tuple[str | None, str | None]:
     if found:
         name = sorted(found)[0]
         return None, f"`{name}` is still referenced at {found[name]}"
-    names = ",".join(sorted({name for _, name, _ in items}))
-    return f"DEAD-CODE-DELETION items={names} path={file_path}", None
+    return [name for _, name, _ in items], None
+
+
+# Narrowing a `use` declaration: the import-only half of a deletion. When a deletion leaves an
+# import partly unused, the repair is to cut a name out of a brace list or collapse it
+# (`use std::{fs, sync::atomic::Ordering};` to `use std::sync::atomic::Ordering;`), which rewrites
+# a line and so is not a deletion of whole lines. It is admitted when all of this holds:
+#   * the `use` declarations after the edit pair, in order, with declarations before it, and each
+#     imports a subset of its partner's entries. An entry is a full path with its `as` alias, a
+#     glob (`a::*`) or `self` (`a::{self}`) kept as written, so a changed alias, a glob replaced by
+#     names, a swapped path or an added name is not a subset;
+#   * with the narrowed declarations put back in place, what is left of the edit is admitted by
+#     `deletion_items` (whole unreferenced items deleted) or changes nothing, so a narrowing joined
+#     to a code change elsewhere is refused;
+#   * no name a removed entry bound is still resolved by code in the file (an identifier not
+#     after `::` or `.`, or an inline format argument `{name}`), unless another import still binds
+#     it. The compiler would usually refuse that edit, but a glob or the prelude can bind the same
+#     name and compile to something else;
+#   * a re-export (`pub use`, any visibility but `pub(self)`) gives up a name no other tracked file
+#     names, as an item deletion does, and gives up no glob or `as _` entry, which has no name to
+#     search for.
+def use_declarations(text: str) -> list[tuple[int, int, list[tuple[str, str]], bool]] | None:
+    """`(start, end, tokens, exported)` of each `use ...;` in `text`, `None` if it cannot be lexed.
+
+    The span runs from the `use` keyword to its `;`, comments inside it included; `tokens` are the
+    comment-free tokens of that span. `exported` is a visibility other than none or `pub(self)`.
+    """
+    offsets: list[tuple[int, int]] = []
+    tokens = rust_tokens(text, offsets)
+    if tokens is None:
+        return None
+    code = [k for k, token in enumerate(tokens) if token[0] != "comment"]
+    pairs = [(tokens[k][0], tokens[k][1]) for k in code]
+    found: list[tuple[int, int, list[tuple[str, str]], bool]] = []
+    m = 0
+    while m < len(pairs):
+        if pairs[m] != ("ident", "use") or (m and pairs[m - 1] == ("punct", "#")):
+            m += 1
+            continue
+        end = item_end(pairs, m + 1, brace_ends=False, semicolon_ends=True)
+        if end is None:
+            m += 1
+            continue
+        exported = False
+        if m and pairs[m - 1] == ("ident", "pub"):
+            exported = True
+        elif m and pairs[m - 1] == ("punct", ")"):
+            depth, j = 0, m - 1
+            while j >= 0:
+                if pairs[j] == ("punct", ")"):
+                    depth += 1
+                elif pairs[j] == ("punct", "("):
+                    depth -= 1
+                    if not depth:
+                        break
+                j -= 1
+            if j > 0 and pairs[j - 1] == ("ident", "pub"):
+                exported = [text for _, text in pairs[j + 1 : m - 1]] != ["self"]
+        found.append((offsets[code[m]][0], offsets[code[end - 1]][1], pairs[m:end], exported))
+        m = end
+    return found
+
+
+UseEntry = tuple[tuple[str, ...], str | None]
+
+
+def use_entries(tokens: list[tuple[str, str]]) -> frozenset[UseEntry] | None:
+    """The entries a `use ...;` imports: `(path, alias)`, a glob ending its path in `*`.
+
+    `None` when the tree does not parse or imports nothing.
+    """
+    toks = tokens[1:-1]
+    entries: set[UseEntry] = set()
+
+    def colons(i: int) -> bool:
+        return i + 1 < len(toks) and toks[i] == ("punct", ":") and toks[i + 1] == ("punct", ":")
+
+    def tree(i: int, prefix: tuple[str, ...]) -> int | None:
+        path = list(prefix)
+        if colons(i):
+            path.append("::")
+            i += 2
+        while i < len(toks):
+            token = toks[i]
+            if token == ("punct", "*"):
+                entries.add((tuple(path) + ("*",), None))
+                return i + 1
+            if token == ("punct", "{"):
+                i += 1
+                while i < len(toks) and toks[i] != ("punct", "}"):
+                    i = tree(i, tuple(path))
+                    if i is None:
+                        return None
+                    if i < len(toks) and toks[i] == ("punct", ","):
+                        i += 1
+                    elif i >= len(toks) or toks[i] != ("punct", "}"):
+                        return None
+                return i + 1 if i < len(toks) else None
+            if token[0] != "ident" or token[1] == "as":
+                return None
+            path.append(token[1])
+            i += 1
+            if colons(i):
+                i += 2
+                continue
+            alias = None
+            if i < len(toks) and toks[i] == ("ident", "as"):
+                if i + 1 >= len(toks) or toks[i + 1][0] != "ident":
+                    return None
+                alias = toks[i + 1][1]
+                i += 2
+            entries.add((tuple(path), alias))
+            return i
+        return None
+
+    if tree(0, ()) != len(toks) or not entries:
+        return None
+    return frozenset(entries)
+
+
+def entry_binding(entry: UseEntry) -> str | None:
+    """The name an entry brings into scope; `None` for a glob or `as _`."""
+    path, alias = entry
+    if alias is not None:
+        return None if alias == "_" else alias
+    if path[-1] == "*":
+        return None
+    if path[-1] == "self":
+        return path[-2] if len(path) > 1 and path[-2] != "::" else None
+    return path[-1]
+
+
+def entry_label(entry: UseEntry) -> str:
+    """A word naming a removed entry in the verdict, which allows only `[A-Za-z0-9_]`."""
+    bound = entry_binding(entry)
+    if bound is not None:
+        return bound
+    for segment in reversed(entry[0]):
+        if RUST_IDENT.fullmatch(segment) and segment not in ("self", "_"):
+            return segment
+    return "glob"
+
+
+def names_resolved_in_code(text: str, names: list[str]) -> set[str] | None:
+    """Which of `names` code in `text` may resolve through an import, `None` if it cannot be lexed.
+
+    An identifier counts outside `use` declarations unless a `::` or `.` comes before it (a
+    qualified path or a field resolves nothing through an import); a string literal counts when
+    it holds `{name}` or `{name:`, an inline format argument.
+    """
+    wanted = set(names)
+    if not wanted:
+        return set()
+    offsets: list[tuple[int, int]] = []
+    tokens = rust_tokens(text, offsets)
+    declarations = use_declarations(text)
+    if tokens is None or declarations is None:
+        return None
+    inside = [(start, end) for start, end, _, _ in declarations]
+    found: set[str] = set()
+    previous: list[tuple[str, str]] = []
+    for (kind, piece, _, _), (start, _) in zip(tokens, offsets):
+        if kind == "comment":
+            continue
+        if not any(s <= start < e for s, e in inside):
+            if kind == "ident" and piece in wanted:
+                qualified = previous[-1:] == [("punct", ".")] or previous[-2:] == [
+                    ("punct", ":"),
+                    ("punct", ":"),
+                ]
+                if not qualified:
+                    found.add(piece)
+            elif kind == "literal":
+                found.update(name for name in wanted if re.search(r"\{" + re.escape(name) + r"[}:]", piece))
+        previous.append((kind, piece))
+    return found
+
+
+def import_narrowing_judgement(
+    current: str, after: str, target: pathlib.Path, file_path: str
+) -> tuple[list[str] | None, str | None] | None:
+    """`(names, refusal)` when the edit changes a `use` declaration; `None` when it changes none."""
+    before_uses = use_declarations(current)
+    after_uses = use_declarations(after)
+    if before_uses is None or after_uses is None:
+        return None
+    texts_before = [[text for _, text in tokens] for _, _, tokens, _ in before_uses]
+    texts_after = [[text for _, text in tokens] for _, _, tokens, _ in after_uses]
+    entries_before = [use_entries(tokens) for _, _, tokens, _ in before_uses]
+    entries_after = [use_entries(tokens) for _, _, tokens, _ in after_uses]
+
+    def fits(i: int, j: int) -> int:
+        """2 for the same declaration, 1 for a narrowing of it, 0 for neither."""
+        if texts_before[i] == texts_after[j]:
+            return 2
+        b, a = entries_before[i], entries_after[j]
+        return 1 if b is not None and a is not None and a <= b else 0
+
+    # Pair the declarations in order, most pairs first and then most unchanged pairs.
+    n, m = len(before_uses), len(after_uses)
+    best = [[(0, 0)] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            options = [best[i + 1][j], best[i][j + 1]]
+            score = fits(i, j)
+            if score:
+                pairs, same = best[i + 1][j + 1]
+                options.append((pairs + 1, same + (score == 2)))
+            best[i][j] = max(options)
+    pairing: list[tuple[int, int]] = []
+    i = j = 0
+    while i < n and j < m:
+        score = fits(i, j)
+        if score and best[i][j] == (best[i + 1][j + 1][0] + 1, best[i + 1][j + 1][1] + (score == 2)):
+            pairing.append((i, j))
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    narrowed = [(i, j) for i, j in pairing if texts_before[i] != texts_after[j]]
+    paired_after = {j for _, j in pairing}
+    unpaired = [j for j in range(m) if j not in paired_after]
+    if not narrowed and not unpaired:
+        return None
+    if unpaired:
+        text = " ".join(texts_after[unpaired[0]])
+        return None, f"the edit adds or changes an import, `{text}`, rather than only narrowing one"
+
+    removed: list[UseEntry] = []
+    exported_names: list[str] = []
+    for i, j in narrowed:
+        gone = sorted(entries_before[i] - entries_after[j])
+        removed.extend(gone)
+        if before_uses[i][3]:
+            unnamed = [entry for entry in gone if entry_binding(entry) is None]
+            if unnamed:
+                return None, (
+                    "the edit removes a re-exported glob or `as _` import, which has no name to"
+                    " search for"
+                )
+            exported_names.extend(entry_binding(entry) for entry in gone)
+    still_bound = {
+        entry_binding(entry) for entries in entries_after if entries is not None for entry in entries
+    }
+    removed_names = sorted({entry_binding(entry) for entry in removed} - still_bound - {None})
+    resolved = names_resolved_in_code(after, removed_names)
+    if resolved is None:
+        return None, "the file cannot be lexed after the edit"
+    if resolved:
+        name = sorted(resolved)[0]
+        return None, f"`{name}` is still used in {file_path}, so its import is not unused"
+    found = tree_references(target, sorted(set(exported_names)))
+    if found is None:
+        return None, "git could not search the tracked tree for the removed names"
+    if found:
+        name = sorted(found)[0]
+        return None, f"`{name}` is still referenced at {found[name]}"
+
+    # Put each narrowed declaration in place; what remains must be a plain deletion, or nothing.
+    middle = current
+    for i, j in sorted(narrowed, reverse=True):
+        start, end = before_uses[i][0], before_uses[i][1]
+        middle = middle[:start] + after[after_uses[j][0] : after_uses[j][1]] + middle[end:]
+    names, refusal = deletion_items(middle, after, target, file_path)
+    if refusal is not None:
+        return None, refusal
+    labels = sorted({entry_label(entry) for entry in removed}) + (names or [])
+    if not labels:
+        return None, "the edit rewrites an import without removing any entry from it"
+    return labels, None
 
 
 # Outside any quotes, a character that makes the shell do something other than pass a literal word
@@ -1190,6 +1495,245 @@ def bash_comment_only_verdict(event: dict) -> str | None:
         if after is None or rust_code_words(after) != before_words:
             return None
     return f"COMMENT-ONLY bash command={command}"
+
+
+# --- putting a Rust file, or part of one, back to its committed content -------------------------
+#
+# Refused in another worktree: `git checkout -- crates/er-loading-portrait-core/src/resource_readback.rs`
+# (the Bash spelling of this gate), and an Edit re-adding a just-deleted static byte-identical to
+# head ("UNPROVEN spent-by-commit ..."). Content that is committed already passed this gate when it
+# was committed, so undoing an uncommitted change adds nothing for an instrument to measure.
+#
+# The judgement for a write tool: diff head (H) against the current file (C). Each run of lines
+# both sides share is kept; each hunk is H's lines `Hk` replaced by C's lines `Ck`. The result (R)
+# is a revert when it keeps every shared run and, in place of each hunk, holds an interleaving of a
+# subsequence of `Hk` and a subsequence of `Ck`. So every line R adds relative to H is one C added
+# at that place (an uncommitted addition kept), and every line it lacks relative to H is one C also
+# lacks (an uncommitted deletion kept): R's diff against H is part of C's, never a new change.
+# R == H is the whole revert; re-adding one deleted item restores part of a deletion hunk.
+
+REVERT_WORK_CAP = 2_000_000
+
+
+def git_text(directory: pathlib.Path, *argv: str) -> tuple[int, str] | None:
+    """`(exit code, stdout)` of `git -C <directory> <argv>`, or `None` when git cannot run."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(directory), *argv],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        return out.returncode, out.stdout.decode("utf-8")
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+
+
+def hunk_ends(
+    result: list[str], start: int, head_side: list[str], current_side: list[str], work: list[int]
+) -> set[int]:
+    """Every `end` for which `result[start:end]` interleaves a subsequence of each side in order."""
+    def positions(side: list[str]) -> dict[str, list[int]]:
+        table: dict[str, list[int]] = {}
+        for index, line in enumerate(side):
+            table.setdefault(line, []).append(index)
+        return table
+
+    def next_at(table: dict[str, list[int]], line: str, at: int) -> int | None:
+        found = table.get(line)
+        if not found:
+            return None
+        k = bisect.bisect_left(found, at)
+        return found[k] if k < len(found) else None
+
+    head_at, current_at = positions(head_side), positions(current_side)
+    # A state is (next unused index of the head side, of the current side). Taking the earliest
+    # match keeps the most of each side for later lines, so only the Pareto-minimal states matter.
+    frontier = [(0, 0)]
+    ends = {start}
+    i = start
+    while frontier and i < len(result):
+        line = result[i]
+        grown: set[tuple[int, int]] = set()
+        for a, b in frontier:
+            work[0] += 1
+            na = next_at(head_at, line, a)
+            if na is not None:
+                grown.add((na + 1, b))
+            nb = next_at(current_at, line, b)
+            if nb is not None:
+                grown.add((a, nb + 1))
+        if work[0] > REVERT_WORK_CAP:
+            raise OverflowError("revert judgement too large")
+        frontier = []
+        least_b = None
+        for a, b in sorted(grown):
+            if least_b is None or b < least_b:
+                frontier.append((a, b))
+                least_b = b
+        i += 1
+        if frontier:
+            ends.add(i)
+    return ends
+
+
+def is_partial_revert(head: str, current: str, result: str) -> bool:
+    """Whether `result` only undoes changes `current` makes to `head` (see the block above)."""
+    if result == head:
+        return True
+    h = head.splitlines(keepends=True)
+    c = current.splitlines(keepends=True)
+    r = result.splitlines(keepends=True)
+    work = [0]
+    reached = {0}
+    try:
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, h, c, autojunk=False).get_opcodes():
+            if tag == "equal":
+                run = h[i1:i2]
+                reached = {p + len(run) for p in reached if r[p : p + len(run)] == run}
+            else:
+                ends: set[int] = set()
+                for p in reached:
+                    ends |= hunk_ends(r, p, h[i1:i2], c[j1:j2], work)
+                reached = ends
+            if not reached or len(reached) > 4096:
+                return False
+    except OverflowError:
+        return False
+    return len(r) in reached
+
+
+def revert_to_head_verdict(event: dict) -> str | None:
+    """`REVERT-TO-HEAD path=<file_path>` when an Edit, MultiEdit or Write only undoes uncommitted
+    changes to a file tracked at head (`is_partial_revert`). A missing file counts as empty, so a
+    Write restoring a deleted tracked file is a revert; a file head lacks is never one."""
+    if event.get("tool_name") not in CONFLICT_RESOLUTION_TOOLS:
+        return None
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    file_path = tool_input.get("file_path")
+    if not isinstance(file_path, str) or not file_path.endswith(".rs") or "\n" in file_path:
+        return None
+    target = pathlib.Path(file_path)
+    if not target.is_absolute():
+        cwd = event.get("cwd")
+        target = (pathlib.Path(cwd) if isinstance(cwd, str) and cwd else REPO_ROOT) / target
+    if target.is_symlink() or not target.parent.is_dir():
+        return None
+    shown = git_text(target.parent, "show", f"HEAD:./{target.name}")
+    if shown is None or shown[0] != 0:
+        return None
+    head = shown[1]
+    if target.exists():
+        try:
+            current = target.read_text("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+    else:
+        current = ""
+    result = text_after_event(event, current)
+    if result is None or not is_partial_revert(head, current, result):
+        return None
+    return f"REVERT-TO-HEAD path={file_path}"
+
+
+RESTORE_FLAGS = {"--worktree": "W", "-W": "W", "--staged": "S", "-S": "S", "-SW": "SW", "-WS": "SW"}
+
+
+def git_revert_plan(words: list[str]) -> tuple[str | None, list[str], bool] | None:
+    """`(-C directory or None, pathspecs, restores from the index)` for a plain revert, else `None`.
+
+    Admitted: `git [-C <dir>] checkout [HEAD] -- <paths>` and `git [-C <dir>] restore [--worktree]
+    [--staged] [--source=head] [--] <paths>`. No other ref, option or global flag: `-c` could set a
+    hook path, `--pathspec-from-file` computes its paths, `--ours`, `-p`, `--merge` are not reverts.
+    """
+    if not words or words[0] != "git":
+        return None
+    rest = words[1:]
+    directory = None
+    if len(rest) >= 2 and rest[0] == "-C":
+        directory, rest = rest[1], rest[2:]
+    if not rest:
+        return None
+    command, rest = rest[0], rest[1:]
+    if command == "checkout":
+        if rest[:1] == ["HEAD"]:
+            from_index, rest = False, rest[1:]
+        else:
+            from_index = True
+        if rest[:1] != ["--"] or len(rest) < 2:
+            return None
+        return directory, rest[1:], from_index
+    if command != "restore":
+        return None
+    modes = ""
+    source = None
+    paths: list[str] = []
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if word == "--":
+            paths += rest[i + 1 :]
+            break
+        if word in RESTORE_FLAGS:
+            modes += RESTORE_FLAGS[word]
+        elif word in ("--source", "-s"):
+            if i + 1 >= len(rest):
+                return None
+            source = rest[i + 1]
+            i += 1
+        elif word.startswith("--source="):
+            source = word[len("--source=") :]
+        elif word.startswith("-s") and len(word) > 2:
+            source = word[2:]
+        elif word.startswith("-"):
+            return None
+        else:
+            paths.append(word)
+        i += 1
+    if source is not None and source != "HEAD":
+        return None
+    if not paths or any(not path for path in paths):
+        return None
+    worktree = "W" in modes or "S" not in modes
+    staged = "S" in modes
+    # Without --source, --worktree alone restores from the index, which may hold staged changes.
+    return directory, paths, source is None and worktree and not staged
+
+
+def bash_revert_to_head_verdict(event: dict) -> str | None:
+    """`REVERT-TO-HEAD bash command=<command>` for one literal `git checkout [HEAD] -- <paths>` or
+    `git restore ... <paths>` (`git_revert_plan`) run in a git checkout. A restore from the index
+    is admitted only when the index matches head for those paths, so the result is head's content.
+    The verdict repeats the whole command; the policy admits only that command."""
+    if str(event.get("tool_name", "")).lower() != "bash":
+        return None
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    command = tool_input.get("command")
+    if not isinstance(command, str) or not command.startswith("git "):
+        return None
+    words = literal_shell_words(command)
+    plan = git_revert_plan(words) if words is not None else None
+    if plan is None:
+        return None
+    directory, paths, from_index = plan
+    cwd = event.get("cwd")
+    base = pathlib.Path(cwd) if isinstance(cwd, str) and cwd else REPO_ROOT
+    if directory is not None:
+        base = base / directory
+    if not base.is_dir():
+        return None
+    inside = git_text(base, "rev-parse", "--is-inside-work-tree")
+    if inside is None or inside[0] != 0 or inside[1].strip() != "true":
+        return None
+    if from_index:
+        staged = git_text(base, "diff", "--cached", "--quiet", "--no-ext-diff", "--", *paths)
+        if staged is None or staged[0] != 0:
+            return None
+    return f"REVERT-TO-HEAD bash command={command}"
 
 
 def crate_error(repo: pathlib.Path, crate: str) -> str | None:
@@ -2423,6 +2967,38 @@ def selftest() -> int:
             "pub(crate) const SHARED_D: usize = 0x48;\n",
             "utf-8",
         )
+        # Imports left partly unused by a deletion, the shapes of three refusals in er-quickload.
+        # `reexport_user.rs` names `Exported` through the re-export; nothing names `Private`.
+        imports_source = dead_repo / "crates/dead/src/imports.rs"
+        imports_source.write_text(
+            "use std::{fs, sync::atomic::Ordering};\n"
+            "use std::sync::{\n"
+            "    atomic::AtomicU32,\n"
+            "    Mutex,\n"
+            "    OnceLock,\n"
+            "};\n"
+            "use eldenring::cs::{EquipGameData, GameDataMan, WorldChrMan};\n"
+            "use std::io::{self as stdio, Read};\n"
+            "pub use crate::reexport::{Exported, Private};\n"
+            "\n"
+            "static COUNT: AtomicU32 = AtomicU32::new(0);\n"
+            "static CELL: OnceLock<u32> = OnceLock::new();\n"
+            "\n"
+            "// Mutex and fs are named in this comment, which resolves nothing.\n"
+            "pub fn bump() -> u32 {\n"
+            "    let _ = std::fs::metadata(\".\");\n"
+            "    COUNT.fetch_add(1, Ordering::Relaxed)\n"
+            "}\n"
+            "\n"
+            "fn world(_: &WorldChrMan, _: &GameDataMan, _: &mut dyn Read, _: stdio::Stdin) {}\n"
+            "\n"
+            "#[allow(dead_code)]\n"
+            "fn idle_helper() {}\n",
+            "utf-8",
+        )
+        (dead_repo / "crates/dead/src/reexport_user.rs").write_text(
+            "use crate::imports::Exported;\n", "utf-8"
+        )
         import starved_or_hung
 
         for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
@@ -2555,6 +3131,84 @@ def selftest() -> int:
         )
         ok("the dead-code fixture is untouched", dead_source.read_text("utf-8") == dead_original)
 
+        # --- narrowing a `use` declaration -------------------------------------------------
+        imports_original = imports_source.read_text("utf-8")
+
+        def narrow(*edits: tuple[str, str], tool: str = "Edit") -> tuple[str | None, str | None]:
+            if tool == "Write":
+                text = imports_original
+                for old, new in edits:
+                    text = text.replace(old, new, 1)
+                tool_input: dict = {"file_path": str(imports_source), "content": text}
+            elif len(edits) == 1:
+                tool_input = {"file_path": str(imports_source), "old_string": edits[0][0], "new_string": edits[0][1]}
+            else:
+                tool = "MultiEdit"
+                tool_input = {
+                    "file_path": str(imports_source),
+                    "edits": [{"old_string": old, "new_string": new} for old, new in edits],
+                }
+            return dead_code_deletion_verdict({"tool_name": tool, "tool_input": tool_input})
+
+        def narrowed(names: str) -> tuple[str, None]:
+            return (f"DEAD-CODE-DELETION items={names} path={imports_source}", None)
+
+        collapse = ("use std::{fs, sync::atomic::Ordering};", "use std::sync::atomic::Ordering;")
+        ok("collapsing a brace list to the one name still used is admitted", narrow(collapse) == narrowed("fs"))
+        ok("the same collapse by Write is admitted", narrow(collapse, tool="Write") == narrowed("fs"))
+        mutex = ("    Mutex,\n", "")
+        ok("deleting one name's line from a multi-line import is admitted", narrow(mutex) == narrowed("Mutex"))
+        equip = ("{EquipGameData, GameDataMan", "{GameDataMan")
+        ok("removing a name from a crate's import list is admitted", narrow(equip) == narrowed("EquipGameData"))
+        ok(
+            "removing a re-exported name nothing else names is admitted",
+            narrow(("{Exported, Private}", "{Exported}")) == narrowed("Private"),
+        )
+        idle = ("#[allow(dead_code)]\nfn idle_helper() {}\n", "")
+        ok(
+            "a narrowing joined to an unreferenced item's deletion is admitted",
+            narrow(mutex, idle) == narrowed("Mutex,idle_helper"),
+        )
+        verdict, refusal = narrow(("{fs, sync", "{fs, path::Path, sync"))
+        ok(
+            "adding an import is refused",
+            verdict is None and refusal is not None and "adds or changes an import" in refusal,
+        )
+        verdict, refusal = narrow(("self as stdio", "self as sio"))
+        ok(
+            "changing an alias is refused",
+            verdict is None and refusal is not None and "adds or changes an import" in refusal,
+        )
+        verdict, refusal = narrow(("{EquipGameData, GameDataMan", "{EquipParamWeapon, GameDataMan"))
+        ok(
+            "swapping one imported path for another is refused",
+            verdict is None and refusal is not None and "adds or changes an import" in refusal,
+        )
+        verdict, refusal = narrow(("{Exported, Private}", "{Private}"))
+        ok(
+            "removing a re-export another tracked file names is refused, naming the file",
+            verdict is None
+            and refusal is not None
+            and "`Exported`" in refusal
+            and "reexport_user.rs:1" in refusal,
+        )
+        verdict, refusal = narrow(mutex, ("Ordering::Relaxed", "Ordering::SeqCst"))
+        ok(
+            "a narrowing joined to a code change is refused",
+            verdict is None and refusal is not None and "adds or changes a non-blank line" in refusal,
+        )
+        verdict, refusal = narrow(("    atomic::AtomicU32,\n", ""))
+        ok(
+            "removing an import code in the file still resolves is refused",
+            verdict is None and refusal is not None and "`AtomicU32` is still used" in refusal,
+        )
+        verdict, refusal = narrow(("{self as stdio, Read}", "{self as stdio}"))
+        ok(
+            "removing a trait import the file still names is refused",
+            verdict is None and refusal is not None and "`Read` is still used" in refusal,
+        )
+        ok("the import fixture is untouched", imports_source.read_text("utf-8") == imports_original)
+
         # --- the third instrument: a function matched across two builds ------------------
         #
         # Two small flat PE32+ images built here, with a `.pdata` table, random filler, and one
@@ -2653,6 +3307,173 @@ def selftest() -> int:
             "and no other crate",
             verdict_of(empty, ["crates/er-npc-summons/src/addr.rs"])[0] == 1,
         )
+
+        # --- putting a file, or part of one, back to its committed content ------------------
+        revert_repo = pathlib.Path(tmp) / "revert"
+        revert_source = revert_repo / "crates/rev/src/lib.rs"
+        revert_source.parent.mkdir(parents=True)
+        revert_head = (
+            "use std::sync::atomic::AtomicU32;\n"
+            "\n"
+            "/// Counts frames.\n"
+            "static FRAMES: AtomicU32 = AtomicU32::new(0);\n"
+            "\n"
+            "pub const LIMIT: u32 = 4;\n"
+            "\n"
+            "pub fn limit() -> u32 {\n"
+            "    LIMIT\n"
+            "}\n"
+        )
+        revert_source.write_text(revert_head, "utf-8")
+
+        def revert_git(*argv: str) -> None:
+            starved_or_hung.run(
+                [
+                    "git",
+                    "-c", "user.name=selftest",
+                    "-c", "user.email=selftest@invalid",
+                    "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null",
+                    "-C", str(revert_repo),
+                    *argv,
+                ],
+                check=True,
+                window=10,
+            )
+
+        for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "head"]):
+            revert_git(*argv)
+        revert_git("commit", "-q", "--allow-empty", "-m", "second")
+        # Uncommitted: the static deleted, limit changed, a new fn added.
+        revert_current = (
+            "use std::sync::atomic::AtomicU32;\n"
+            "\n"
+            "pub const LIMIT: u32 = 8;\n"
+            "\n"
+            "pub fn limit() -> u32 {\n"
+            "    LIMIT\n"
+            "}\n"
+            "\n"
+            "pub fn twice() -> u32 {\n"
+            "    LIMIT * 2\n"
+            "}\n"
+        )
+        revert_source.write_text(revert_current, "utf-8")
+        revert_admitted = f"REVERT-TO-HEAD path={revert_source}"
+
+        def revert_edit(old: str, new: str) -> str | None:
+            return revert_to_head_verdict(
+                {
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(revert_source), "old_string": old, "new_string": new},
+                }
+            )
+
+        def revert_write(content: str, path: pathlib.Path = revert_source) -> str | None:
+            return revert_to_head_verdict(
+                {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": content}}
+            )
+
+        ok("a Write of the HEAD content is a revert", revert_write(revert_head) == revert_admitted)
+        readd = (
+            "use std::sync::atomic::AtomicU32;\n\npub const",
+            "use std::sync::atomic::AtomicU32;\n\n/// Counts frames.\n"
+            "static FRAMES: AtomicU32 = AtomicU32::new(0);\n\npub const",
+        )
+        ok("an Edit re-adding a deleted static as committed is a revert", revert_edit(*readd) == revert_admitted)
+        ok("an Edit putting one changed line back is a revert", revert_edit("= 8;", "= 4;") == revert_admitted)
+        ok(
+            "an Edit dropping an uncommitted addition is a revert",
+            revert_edit("\npub fn twice() -> u32 {\n    LIMIT * 2\n}\n", "") == revert_admitted,
+        )
+        ok("an Edit adding a line HEAD lacks is not a revert", revert_edit("= 8;", "= 16;") is None)
+        ok(
+            "re-adding a deleted static with a changed body is not a revert",
+            revert_edit(readd[0], readd[1].replace("new(0)", "new(1)")) is None,
+        )
+        ok(
+            "re-adding a committed line at a different place is not a revert",
+            revert_edit("    LIMIT * 2\n", "    LIMIT * 2\n/// Counts frames.\n") is None,
+        )
+        ok(
+            "deleting a line HEAD and the file share is not a revert",
+            revert_edit("pub fn limit() -> u32 {\n    LIMIT\n}\n", "") is None,
+        )
+        # The content of the commit before head is not head's: a "revert" to another ref.
+        revert_git("add", "-A")
+        revert_git("commit", "-q", "-m", "third")
+        ok(
+            "a Write of an older commit's content is not a revert to HEAD",
+            revert_write(revert_head) is None,
+        )
+        revert_git("reset", "-q", "--hard", "HEAD~1")
+        revert_source.write_text(revert_current, "utf-8")
+        untracked = revert_repo / "crates/rev/src/new.rs"
+        ok("a file HEAD lacks is never a revert", revert_write("", untracked) is None)
+        ok(
+            "a Bash call gets no write-tool revert verdict",
+            revert_to_head_verdict({"tool_name": "Bash", "tool_input": {"command": "git checkout -- x.rs"}})
+            is None,
+        )
+
+        def git_revert(command: str) -> str | None:
+            return bash_revert_to_head_verdict(
+                {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(revert_repo)}
+            )
+
+        def git_admitted(command: str) -> bool:
+            return git_revert(command) == f"REVERT-TO-HEAD bash command={command}"
+
+        rel_revert = "crates/rev/src/lib.rs"
+        for command in (
+            f"git checkout -- {rel_revert}",
+            f"git checkout HEAD -- {rel_revert}",
+            f"git restore {rel_revert}",
+            f"git restore --worktree -- {rel_revert}",
+            f"git restore --staged --worktree {rel_revert}",
+            f"git restore -SW {rel_revert}",
+            f"git restore --source=HEAD {rel_revert}",
+            f"git restore -s HEAD -- {rel_revert}",
+            f"git -C crates/rev checkout -- src/lib.rs",
+        ):
+            ok(f"`{command}` is a revert to HEAD", git_admitted(command))
+        for command in (
+            f"git checkout main -- {rel_revert}",
+            f"git checkout HEAD~1 -- {rel_revert}",
+            f"git checkout {rel_revert}",
+            f"git restore --source=HEAD~1 {rel_revert}",
+            f"git restore -s main {rel_revert}",
+            f"git restore --ours {rel_revert}",
+            f"git restore --pathspec-from-file=list {rel_revert}",
+            f"git -c core.hooksPath=x checkout -- {rel_revert}",
+            f"git checkout -- {rel_revert} && true",
+            f"git checkout -- $(cat list)",
+            f"git checkout -- crates/rev/src/*.rs",
+            "git checkout --",
+        ):
+            ok(f"`{command}` is not admitted", git_revert(command) is None)
+        ok(
+            "a git revert outside any checkout is not admitted",
+            bash_revert_to_head_verdict(
+                {"tool_name": "Bash", "tool_input": {"command": "git checkout -- a.rs"}, "cwd": tmp}
+            )
+            is None,
+        )
+        # Staged changes make the index differ from HEAD: a restore from the index is not head's.
+        revert_git("add", rel_revert)
+        ok(
+            "`git checkout -- <path>` with staged changes is not a revert to HEAD",
+            git_revert(f"git checkout -- {rel_revert}") is None,
+        )
+        ok(
+            "`git restore <path>` with staged changes is not a revert to HEAD",
+            git_revert(f"git restore {rel_revert}") is None,
+        )
+        ok(
+            "`git checkout HEAD -- <path>` with staged changes is still a revert to HEAD",
+            git_admitted(f"git checkout HEAD -- {rel_revert}"),
+        )
+        ok("the revert fixture is untouched", revert_source.read_text("utf-8") == revert_current)
 
         ok("the log lives outside the repo by default", REPO_ROOT not in state_dir().parents)
         os.environ.pop("ER_FRIDA_EVIDENCE_LOG", None)
@@ -2770,6 +3591,10 @@ def main(argv: list[str]) -> int:
             bash_comment_only = bash_comment_only_verdict(event)
             if bash_comment_only is not None:
                 print(bash_comment_only)
+                return 0
+            revert = revert_to_head_verdict(event) or bash_revert_to_head_verdict(event)
+            if revert is not None:
+                print(revert)
                 return 0
             dead_code, dead_code_refusal = dead_code_deletion_verdict(event)
             if dead_code is not None:

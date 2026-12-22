@@ -484,7 +484,11 @@ DEAD_RUST.parent.mkdir(parents=True)
 DEAD_NAME = "_".join(["NOBODY", "READS", "THIS", "POLICY", "FIXTURE"])
 DEAD_ITEM = f"/// Unreferenced.\npub const {DEAD_NAME}: u32 = 0x10;\n"
 DEAD_STATEMENT = "        assert_eq!(1 + 1, 2);\n"
+# An import a deletion left partly unused: narrowing it to the name still used is admitted.
+DEAD_IMPORT = "use std::{fmt, sync::atomic::Ordering};\n"
+DEAD_IMPORT_NARROWED = "use std::sync::atomic::Ordering;\n"
 DEAD_RUST.write_text(
+    f"{DEAD_IMPORT}\n"
     f"{DEAD_ITEM}\n"
     "pub const READ: u32 = 2;\n"
     "\n"
@@ -502,6 +506,16 @@ DEAD_RUST.write_text(
     "}\n",
     encoding="utf-8",
 )
+
+# A tracked crate source's committed content: a Write of it is a revert to head, which the reader
+# admits whatever the working copy holds; a Write of it plus a line is not.
+REVERT_HEAD_CONTENT = subprocess.run(
+    ["git", "-C", str(REPO_ROOT), "show", "HEAD:crates/er-title-flow/src/lib.rs"],
+    capture_output=True,
+    text=True,
+    check=True,
+    timeout=10,
+).stdout
 
 # The conflict in `crates/er-npc-summons/src/addr.rs` whose resolution an Edit was refused for on
 # 2026-10-13. The Frida gate admits a resolution built only from the two sides' lines, decided from
@@ -3774,11 +3788,53 @@ def main() -> int:
             False,
             "no Frida measurement behind it",
         ),
+        # A checkout from another ref writes content head does not hold; one back to head (or to an
+        # index matching head) only undoes uncommitted changes and is admitted by the reader's
+        # `REVERT-TO-HEAD bash command=` verdict.
         PolicyCase(
-            "deny-bash-git-checkout-of-a-crate-source",
-            "git checkout -- crates/er-title-flow/src/lib.rs",
+            "deny-bash-git-checkout-of-a-crate-source-from-another-ref",
+            "git checkout main -- crates/er-title-flow/src/lib.rs",
             False,
             "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "deny-bash-git-restore-of-a-crate-source-from-an-older-commit",
+            "git restore --source=HEAD~1 crates/er-title-flow/src/lib.rs",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "allow-bash-git-checkout-of-a-crate-source-back-to-head",
+            "git checkout -- crates/er-title-flow/src/lib.rs",
+            True,
+        ),
+        PolicyCase(
+            "allow-bash-git-restore-of-a-crate-source-back-to-head",
+            "git restore --staged --worktree crates/er-title-flow/src/lib.rs",
+            True,
+        ),
+        PolicyCase(
+            "allow-write-of-a-crate-source-with-its-head-content",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(REPO_ROOT / "crates/er-title-flow/src/lib.rs"),
+                "content": REVERT_HEAD_CONTENT,
+            },
+            include_timeout=False,
+            tool_name="Write",
+        ),
+        PolicyCase(
+            "deny-write-of-a-crate-source-adding-a-line-head-lacks",
+            "",
+            False,
+            "no Frida measurement behind it",
+            extra_tool_input={
+                "file_path": str(REPO_ROOT / "crates/er-title-flow/src/lib.rs"),
+                "content": REVERT_HEAD_CONTENT + "pub const NOT_IN_HEAD: u32 = 1;\n",
+            },
+            include_timeout=False,
+            tool_name="Write",
         ),
         PolicyCase(
             "allow-bash-read-of-a-crate-source",
@@ -3920,6 +3976,14 @@ def main() -> int:
             "",
             False,
             "not whole items",
+        ),
+        dead_edit("allow-edit-narrowing-an-import-to-the-name-still-used", DEAD_IMPORT, DEAD_IMPORT_NARROWED, True),
+        dead_edit(
+            "deny-edit-adding-a-name-to-an-import",
+            DEAD_IMPORT,
+            "use std::{fmt, path::Path, sync::atomic::Ordering};\n",
+            False,
+            "adds or changes an import",
         ),
     ])
 
