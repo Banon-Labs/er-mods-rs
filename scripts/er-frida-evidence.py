@@ -158,6 +158,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -896,7 +897,8 @@ def dead_code_deletion_verdict(event: dict) -> tuple[str | None, str | None]:
     blank_inserted_at: set[int] = set()  # before-lines that a blank line was added in front of
     changed = False
     matcher = difflib.SequenceMatcher(None, before_lines, after_lines, autojunk=False)
-    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+    opcodes = matcher.get_opcodes()
+    for op, i1, i2, j1, j2 in opcodes:
         if op in ("delete", "replace"):
             removed.update(range(i1, i2))
         if op in ("insert", "replace"):
@@ -910,32 +912,73 @@ def dead_code_deletion_verdict(event: dict) -> tuple[str | None, str | None]:
     tokens = rust_tokens(current)
     if tokens is None or rust_tokens(after) is None:
         return None, "the file cannot be lexed before or after the edit"
-    for kind, _, first, last in tokens:
-        cut = sum(1 for i in range(first, last + 1) if i in removed)
-        if 0 < cut < last - first + 1:
-            return None, f"the edit cuts part of a {kind} spanning lines {first + 1}-{last + 1}"
-        if any(first < i <= last for i in blank_inserted_at):
-            return None, f"the edit adds a line inside a {kind} spanning lines {first + 1}-{last + 1}"
-
-    # Runs of removed lines, joined across kept blank lines: a blank line holds no token, so where
-    # it ends up cannot split an item.
     by_line: dict[int, list[tuple[str, str]]] = {}
     for kind, text, first, _ in tokens:
         if kind != "comment":
             by_line.setdefault(first, []).append((kind, text))
-    runs: list[list[tuple[str, str]]] = [[]]
-    for index, line in enumerate(before_lines):
-        if index in removed:
-            runs[-1].extend(by_line.get(index, []))
-        elif line.strip() and runs[-1]:
-            runs.append([])
 
+    def judge(cut_lines: set[int]) -> tuple[list[tuple[str, str, bool]], str | None]:
+        """The items one alignment of the removed lines deletes, or why they are not whole items."""
+        for kind, _, first, last in tokens:
+            cut = sum(1 for i in range(first, last + 1) if i in cut_lines)
+            if 0 < cut < last - first + 1:
+                return [], f"the edit cuts part of a {kind} spanning lines {first + 1}-{last + 1}"
+            if any(first < i <= last for i in blank_inserted_at):
+                return [], f"the edit adds a line inside a {kind} spanning lines {first + 1}-{last + 1}"
+        # Runs of removed lines, joined across kept blank lines: a blank line holds no token, so
+        # where it ends up cannot split an item.
+        runs: list[list[tuple[str, str]]] = [[]]
+        for index, line in enumerate(before_lines):
+            if index in cut_lines:
+                runs[-1].extend(by_line.get(index, []))
+            elif line.strip() and runs[-1]:
+                runs.append([])
+        found_items: list[tuple[str, str, bool]] = []
+        for run in runs:
+            found, error = parse_dead_items(run)
+            if error is not None:
+                return [], f"the removed lines are not whole items: {error}"
+            found_items.extend(found)
+        return found_items, None
+
+    # A deleted block whose edge lines equal the kept lines beside it can slide: deleting lines
+    # a..b-1 leaves the same text as deleting a-1..b-2 when line a-1 equals line b-1. difflib picks
+    # one of those alignments, not always the one that follows item boundaries (two items that open
+    # with the same attribute line), so every alignment that leaves the same text is judged. Only
+    # pure deletions slide, and only over the kept lines of the neighboring `equal` blocks.
+    shifts: list[tuple[int, int, list[int]]] = []  # (start, end, offsets) of each slidable block
+    for index, (op, i1, i2, _, _) in enumerate(opcodes):
+        if op != "delete":
+            continue
+        left = opcodes[index - 1] if index > 0 else None
+        right = opcodes[index + 1] if index + 1 < len(opcodes) else None
+        offsets = [0]
+        s = 1
+        while left and left[0] == "equal" and i1 - s >= left[1] and before_lines[i1 - s] == before_lines[i2 - s]:
+            offsets.append(-s)
+            s += 1
+        s = 0
+        while right and right[0] == "equal" and i2 + s < right[2] and before_lines[i1 + s] == before_lines[i2 + s]:
+            offsets.append(s + 1)
+            s += 1
+        if len(offsets) > 1:
+            shifts.append((i1, i2, offsets))
+    first_error: str | None = None
     items: list[tuple[str, str, bool]] = []
-    for run in runs:
-        found, error = parse_dead_items(run)
-        if error is not None:
-            return None, f"the removed lines are not whole items: {error}"
-        items.extend(found)
+    alignments = itertools.islice(itertools.product(*(o for _, _, o in shifts)), 256)
+    for choice in alignments:
+        cut_lines = set(removed)
+        for (i1, i2, _), offset in zip(shifts, choice):
+            cut_lines.difference_update(range(i1, i2))
+            cut_lines.update(range(i1 + offset, i2 + offset))
+        items, error = judge(cut_lines)
+        if error is None:
+            first_error = None
+            break
+        if first_error is None:
+            first_error = error
+    if first_error is not None:
+        return None, first_error
     if not items:
         return None, None  # comments only: the comment-only verdict's case, not this one
 
@@ -2331,6 +2374,10 @@ def selftest() -> int:
             "\n"
             "pub const USED: u32 = 2;\n"
             "\n"
+            "#[allow(dead_code)] // twice\n"
+            "#[allow(dead_code)] // twice\n"
+            "pub(crate) const TWICE: u32 = 1;\n"
+            "\n"
             "static mut LONELY: [u8; 2] = [0; 2];\n"
             "\n"
             "fn helper<T: Debug>(t: T) -> String {\n"
@@ -2361,6 +2408,21 @@ def selftest() -> int:
             "utf-8",
         )
         (dead_repo / "crates/dead/src/user.rs").write_text("fn f() -> u32 { super::USED }\n", "utf-8")
+        # Items that open with the same attribute line, with less kept text after the deleted one
+        # than before it: difflib then aligns a deletion of SHARED_C as `const SHARED_C` plus
+        # SHARED_D's attribute line, the shape of a real refusal in er-quickload's anti_debug.rs.
+        shared_source = dead_repo / "crates/dead/src/shared.rs"
+        shared_source.write_text(
+            "pub const SHARED_BASE: usize = 0;\n"
+            "pub const SHARED_SIZE: usize = 0x98;\n"
+            "#[allow(dead_code)] // shared\n"
+            "pub(crate) const SHARED_B: usize = 0x38;\n"
+            "#[allow(dead_code)] // shared\n"
+            "pub(crate) const SHARED_C: usize = 0x40;\n"
+            "#[allow(dead_code)] // shared\n"
+            "pub(crate) const SHARED_D: usize = 0x48;\n",
+            "utf-8",
+        )
         import starved_or_hung
 
         for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
@@ -2424,6 +2486,25 @@ def selftest() -> int:
             )[0]
             == f"DEAD-CODE-DELETION items=Debug,LONELY,helper path={dead_source}",
         )
+        shared_original = shared_source.read_text("utf-8")
+        shared_c = "#[allow(dead_code)] // shared\npub(crate) const SHARED_C: usize = 0x40;\n"
+        shared_verdict = f"DEAD-CODE-DELETION items=SHARED_C path={shared_source}"
+        for tool in ("Edit", "Write"):
+            if tool == "Write":
+                tool_input = {"file_path": str(shared_source), "content": shared_original.replace(shared_c, "", 1)}
+            else:
+                tool_input = {"file_path": str(shared_source), "old_string": shared_c, "new_string": ""}
+            ok(
+                f"deleting an item whose neighbor opens with the same attribute line is admitted ({tool})",
+                dead_code_deletion_verdict({"tool_name": tool, "tool_input": tool_input})
+                == (shared_verdict, None),
+            )
+        verdict, refusal = cut("#[allow(dead_code)] // twice\n")
+        ok(
+            "deleting one of two identical attribute lines is refused in every alignment",
+            verdict is None and refusal is not None and "attributes with no item" in refusal,
+        )
+        ok("the shared-attribute fixture is untouched", shared_source.read_text("utf-8") == shared_original)
         verdict, refusal = cut("pub const USED: u32 = 2;\n")
         ok(
             "deleting a const another tracked file names is refused, naming the file",
