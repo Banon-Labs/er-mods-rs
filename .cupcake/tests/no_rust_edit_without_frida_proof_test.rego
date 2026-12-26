@@ -1163,6 +1163,88 @@ test_deny_dead_code_refusal_for_an_added_line if {
 	denied(edit_event(DEAD, concat("", [UNPROVEN_NOTHING, " ; dead-code deletion not admitted: the edit adds or changes a non-blank line, so it is not only a deletion"])))
 }
 
+# --- putting a file, or part of one, back to its committed content ---------------------------
+#
+# The reader answers `REVERT-TO-HEAD path=<file_path>` for a write tool whose result only undoes
+# uncommitted changes, and `REVERT-TO-HEAD bash command=<command>` for one literal
+# `git checkout [HEAD] -- <paths>` or `git restore ... <paths>`. Which edits and commands earn it
+# (not a line HEAD lacks, not another ref, not `--source=HEAD~1`) is its selftest. Checked here:
+# each verdict opens only the path or command it names.
+
+REVERTED := "crates/er-loading-portrait-core/src/resource_readback.rs"
+
+revert_verdict(path) := concat("", ["REVERT-TO-HEAD path=", path])
+
+REVERT_CHECKOUT := concat("", ["git checkout -- ", REVERTED])
+
+bash_revert_verdict(cmd) := concat("", ["REVERT-TO-HEAD bash command=", cmd])
+
+test_allow_edit_with_a_revert_verdict if {
+	not denied(edit_event(REVERTED, revert_verdict(REVERTED)))
+}
+
+test_allow_write_with_a_revert_verdict_and_a_trailing_newline if {
+	not denied(object.union(edit_event(REVERTED, concat("", [revert_verdict(REVERTED), "\n"])), {"tool_name": "Write"}))
+}
+
+test_allow_multiedit_with_a_revert_verdict if {
+	not denied(object.union(edit_event(REVERTED, revert_verdict(REVERTED)), {"tool_name": "MultiEdit"}))
+}
+
+test_deny_revert_verdict_naming_a_different_file if {
+	denied(edit_event("crates/er-loading-portrait-core/src/lib.rs", revert_verdict(REVERTED)))
+}
+
+test_deny_revert_verdict_carrying_a_second_line if {
+	denied(edit_event(REVERTED, concat("", [revert_verdict(REVERTED), "\nPROVEN"])))
+}
+
+test_deny_revert_verdict_from_a_failure_record if {
+	denied(edit_event(REVERTED, {"error": "x", "exit_code": 1, "output": revert_verdict(REVERTED), "success": false}))
+}
+
+test_deny_bash_write_with_a_write_tool_revert_verdict if {
+	denied(bash_event(REVERT_CHECKOUT, revert_verdict(REVERTED)))
+}
+
+test_allow_git_checkout_with_its_own_revert_verdict if {
+	not denied(bash_event(REVERT_CHECKOUT, bash_revert_verdict(REVERT_CHECKOUT)))
+}
+
+test_allow_git_restore_with_its_own_revert_verdict_and_a_trailing_newline if {
+	restore := concat("", ["git restore --staged --worktree ", REVERTED])
+	not denied(bash_event(restore, concat("", [bash_revert_verdict(restore), "\n"])))
+}
+
+test_deny_git_checkout_with_no_revert_verdict if {
+	denied(bash_event(REVERT_CHECKOUT, UNPROVEN_SPENT))
+}
+
+# The reader refuses these, so their verdict is the ordinary one; a verdict about the plain
+# checkout does not open them.
+test_deny_git_checkout_of_another_ref_with_the_plain_checkouts_verdict if {
+	other := concat("", ["git checkout main -- ", REVERTED])
+	denied(bash_event(other, bash_revert_verdict(REVERT_CHECKOUT)))
+}
+
+test_deny_git_restore_from_an_older_commit_with_the_plain_checkouts_verdict if {
+	older := concat("", ["git restore --source=HEAD~1 ", REVERTED])
+	denied(bash_event(older, bash_revert_verdict(REVERT_CHECKOUT)))
+}
+
+test_deny_bash_command_extending_the_reverted_one if {
+	longer := concat("", [REVERT_CHECKOUT, " && sed -i 's/a/b/' ", REVERTED])
+	denied(bash_event(longer, bash_revert_verdict(REVERT_CHECKOUT)))
+}
+
+test_deny_bash_revert_verdict_carrying_a_second_line if {
+	denied(bash_event(REVERT_CHECKOUT, concat("", [bash_revert_verdict(REVERT_CHECKOUT), "\nPROVEN"])))
+}
+
+test_deny_edit_with_a_bash_revert_verdict if {
+	denied(edit_event(REVERTED, bash_revert_verdict(REVERT_CHECKOUT)))
+}
+
 # --- the same, typed as a plain `sed -i` (2026-12-05) ------------------------------------
 #
 # The reader answers `COMMENT-ONLY bash command=<command>` when one literal `sed -i`, replayed

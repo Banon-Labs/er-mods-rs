@@ -187,6 +187,27 @@ proven if {
 	dead_code_deletion
 }
 
+proven if {
+	revert_to_head
+}
+
+# An edit that only puts a file, or part of one, back to its committed content. Refused before
+# this: an Edit re-adding a just-deleted static byte-identical to HEAD ("UNPROVEN spent-by-commit").
+# Committed content already passed this gate. The reader decides it (`revert_to_head_verdict` in
+# scripts/er-frida-evidence.py): the edit's result, diffed against `git show HEAD:<path>`, must be
+# part of the current file's diff against HEAD, every added line one the file already added at
+# that place and every missing line one it already lacked. As for a comment-only edit, the verdict
+# must name the path being judged and only the write tools are admitted; Bash has its own form,
+# `bash_revert_to_head` below.
+revert_to_head if {
+	commands.is_any_tool(input, {"Edit", "Write", "MultiEdit"})
+	startswith(evidence, "REVERT-TO-HEAD path=")
+	verdict := trim_right(evidence, "\r\n")
+	matches := regex.find_all_string_submatch_n(`^REVERT-TO-HEAD path=([^\n]+)$`, verdict, 1)
+	count(matches) == 1
+	matches[0][1] == file_path
+}
+
 # An edit that only deletes items nothing references (user decision, after an agent was refused
 # deleting 106 constants, statics, functions and a struct from `crates/er-quickload/src` whose
 # names each appeared only at their definition). A deleted item nothing names changes nothing the
@@ -426,7 +447,7 @@ licensed_crates := {name |
 # image at the claimed address, both `.pdata` function entries, and records the crate, the address,
 # both images' sha256 and the command. It is scoped and spent like telemetry.
 
-block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it for this crate. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first, and name the crate the measurement is for:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid, received at least one message, and named the crate being edited: a session opens the crates it names and no other, and one started without `--crate` opens none. A commit to the crate spends the evidence, so the next change needs its own measurement.\n\nIf the change rests on which game function an address is, a static match is evidence for it: the function's opening bytes, branch targets and rip-relative displacements as ??, found once in the installed build's image at the rva and once in an older build's image where Ghidra names it:\n  python3 scripts/er-frida-evidence.py --record-static --crate <crate> --rva 0x<rva> --reference-image eldenring-deobf.bin --reference-va 0x<va> --pattern '<hex with ??>'\nBoth addresses must be function entries and the pattern must match each image exactly once. It opens that ONE crate, and proves which function the address is, not what it does at runtime.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. A change to Rust comments only (`//`, `///`, `//!`, `/* */`), made with Edit, MultiEdit or Write on an existing file, or with one plain `sed -i '<script>' <file.rs>` and nothing chained, redirected or substituted around it: the reader lexes the file before and after, and admits it when every code word, string literals included, is unchanged. An Edit, MultiEdit or Write that only deletes whole const, static, fn, struct, enum, type, mod or use items (with their comments) whose names appear nowhere else in the file or in any tracked file: the reader checks it with `git grep -w`, and when it refuses, the reason it gives is in the evidence line below. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
+block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it for this crate. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first, and name the crate the measurement is for:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid, received at least one message, and named the crate being edited: a session opens the crates it names and no other, and one started without `--crate` opens none. A commit to the crate spends the evidence, so the next change needs its own measurement.\n\nIf the change rests on which game function an address is, a static match is evidence for it: the function's opening bytes, branch targets and rip-relative displacements as ??, found once in the installed build's image at the rva and once in an older build's image where Ghidra names it:\n  python3 scripts/er-frida-evidence.py --record-static --crate <crate> --rva 0x<rva> --reference-image eldenring-deobf.bin --reference-va 0x<va> --pattern '<hex with ??>'\nBoth addresses must be function entries and the pattern must match each image exactly once. It opens that ONE crate, and proves which function the address is, not what it does at runtime.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. A change to Rust comments only (`//`, `///`, `//!`, `/* */`), made with Edit, MultiEdit or Write on an existing file, or with one plain `sed -i '<script>' <file.rs>` and nothing chained, redirected or substituted around it: the reader lexes the file before and after, and admits it when every code word, string literals included, is unchanged. An Edit, MultiEdit or Write that only deletes whole const, static, fn, struct, enum, type, mod or use items (with their comments) whose names appear nowhere else in the file or in any tracked file: the reader checks it with `git grep -w`, and when it refuses, the reason it gives is in the evidence line below. An edit that only puts a tracked file, or part of it, back to its content at HEAD (every line it adds is one HEAD has at that place, every line it removes one HEAD lacks), or one literal `git checkout [HEAD] -- <paths>` or `git restore [--staged] [--source=HEAD] <paths>`. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
 
 # What the refusal quotes back. The three cases are worth telling apart: a verdict line is the
 # reader answering, an absent signal is nobody having asked, and a failure record is the reader
@@ -1559,6 +1580,20 @@ bash_refusals contains [said_for(kind), target] if {
 	finding_applies(kind, named)
 	not proven_for(target)
 	not bash_comment_only
+	not bash_revert_to_head
+}
+
+# The Bash spelling of `revert_to_head`: `git checkout -- crates/er-loading-portrait-core/src/
+# resource_readback.rs` was refused as a write to a crate source. The reader
+# (`bash_revert_to_head_verdict`) admits one literal `git [-C <dir>] checkout [HEAD] -- <paths>` or
+# `git restore [--worktree] [--staged] [--source=HEAD] <paths>` in a git checkout, with no other ref,
+# option or shell syntax, and a restore from the index only when the index matches HEAD for those
+# paths. As for `bash_comment_only`, the verdict repeats the whole command and must be the whole
+# verdict, so it opens that command and no other.
+bash_revert_to_head if {
+	tool_name == "bash"
+	trim_right(evidence, "\r\n") == concat("", ["REVERT-TO-HEAD bash command=", bash_command])
+	not contains(bash_command, "\n")
 }
 
 # The Bash spelling of `comment_only_edit` (2026-12-05). A subagent replaced the name of a deleted
